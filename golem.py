@@ -283,6 +283,19 @@ def _secret_present(args: argparse.Namespace) -> bool:
                 or os.environ.get("OPENROUTER_API_KEY"))
 
 
+def _coffre_auto(dossier: Path) -> Path | None:
+    """Le coffre de alice, reconnu par sa signature (brain/memoire/ + AGENTS.md).
+
+    Le golem qui vit dans le coffre lit le coffre comme sa source. Le clone
+    public, installé ailleurs, n'a pas de coffre et lit son propre dossier :
+    une source, un être, un corps privé, et pas de deuxième système de mémoire.
+    """
+    for parent in Path(dossier).resolve().parents:
+        if (parent / "brain" / "memoire").is_dir() and (parent / "AGENTS.md").is_file():
+            return parent
+    return None
+
+
 def _discuter(boucle: "BoucleAgent", harnais, chemin_etat: Path) -> int:
     """Discuter avec le golem : un message par tour de la boucle.
 
@@ -425,6 +438,13 @@ def principal(argv: list[str] | None = None) -> int:
                         help=f"chemin de l'état persisté (défaut : {ETAT_DEFAUT})")
     parser.add_argument("--max-tours", type=int, default=12,
                         help="nombre maximum de tours de la boucle (défaut : 12)")
+    parser.add_argument("--coffre", default=None,
+                        help="racine de LECTURE supplémentaire : le coffre de "
+                             "alice, la source du golem. lire et chercher "
+                             "l'interrogent, écrire n'y écrit pas. Défault : "
+                             "détecté en remontant depuis le dossier du golem "
+                             "(le coffre se reconnaît à brain/memoire/ et "
+                             "AGENTS.md).")
     parser.add_argument("--chat", action="store_true",
                         help="discuter avec le golem : un message par tour de "
                              "la boucle, l'état persisté entre les messages "
@@ -453,6 +473,10 @@ def principal(argv: list[str] | None = None) -> int:
     # cette option, une tâche lancée depuis un dossier de protocole écrivait ses
     # fichiers à la racine du dépôt (data/data/tikkun.md).
     dossier_course = Path(args.dossier).expanduser() if args.dossier else DATA
+    coffre = (Path(args.coffre).expanduser() if args.coffre
+              else _coffre_auto(DATA))
+    if coffre is not None:
+        print(f"[coffre] la source du golem : {coffre}")
 
     if args.version:
         print(f"Golem {VERSION} (harnais kabbalistique autonome)")
@@ -512,10 +536,10 @@ def principal(argv: list[str] | None = None) -> int:
         boucle = BoucleAgent(
             harnais,
             modele,
-            construire_vases(dossier_course, lambda: modele),
+            construire_vases(dossier_course, lambda: modele, coffre=coffre),
             max_tours=args.max_tours,
             journal=print,
-            capteur=Capteur(dossier_course),
+            capteur=Capteur(dossier_course, coffre=coffre),
             seuil_debordement=args.seuil_debordement,
         )
         if args.chat:

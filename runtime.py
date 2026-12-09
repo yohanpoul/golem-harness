@@ -433,8 +433,16 @@ class Capteur:
     # Un chemin nommé dans une réponse finale : fichier.txt, sous/dossier/x.md…
     CHEMIN = re.compile(r"[\w./-]+\.(?:txt|md|json|py|yaml|yml|html|csv|sh)\b")
 
-    def __init__(self, racine: Optional[Path] = None) -> None:
+    def __init__(self, racine: Optional[Path] = None, coffre: Optional[Path] = None) -> None:
         self.racine = Path(racine) if racine is not None else None
+        self.coffre = Path(coffre) if coffre is not None else None
+
+    def _existe(self, chemin: str) -> bool:
+        """Un chemin nommé existe-t-il, dans le dossier du golem ou dans sa source ?"""
+        for racine in (self.racine, self.coffre):
+            if racine is not None and (racine / chemin).is_file():
+                return True
+        return False
 
     def verifier(self, texte: str, observations: list[str]) -> Verdict:
         motifs: list[str] = []
@@ -447,10 +455,10 @@ class Capteur:
             for observation in observations:
                 if observation.startswith("écrit ") and " dans " in observation:
                     chemin = observation.rsplit(" dans ", 1)[-1].strip()
-                    if not (self.racine / chemin).is_file():
+                    if not self._existe(chemin):
                         motifs.append(f"écrit mais absent du disque : {chemin}")
             for chemin in self.CHEMIN.findall(texte):
-                if not (self.racine / chemin).is_file():
+                if not self._existe(chemin):
                     motifs.append(f"nommé dans la FIN mais absent : {chemin}")
         return Verdict(tenu=not motifs, motifs=motifs)
 
