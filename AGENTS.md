@@ -21,7 +21,7 @@ Il n'y a que **deux** versions de Golem, portées par un seul projet.
 | Version | Emplacement | Contenu |
 |---|---|---|
 | **La version publique** | ce dépôt, taggé `v1.0` | le code seul : six sources, six tests, README, avancement, `install.sh`. C'est ce que les clients clone |
-| **Ta version personnelle** | le dossier que `install.sh` installe (défaut : `~/Golem`) | ton clone du code + ton `data/` privé (état, mémoire, livre). Jamais poussé |
+| **Ta version personnelle** | le dossier que `install.sh` installe (sans argument : le projet Golem du coffre MonCerveau s'il existe, sinon `~/Golem`) | ton clone du code + ton `data/` privé (état, mémoire, livre). Jamais poussé |
 
 **Pourquoi deux et pas un : la cybersécurité.** Si le dépôt est hacké,
 l'attaquant ne reçoit que du code : tes données ne partent pas. Si ta machine

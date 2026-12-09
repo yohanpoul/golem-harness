@@ -2,7 +2,8 @@
 # L'installation de Golem, en une commande, comme celle d'Hermès Agent.
 #
 # Usage : bash install.sh [dossier]
-#   dossier : où poser ton code et tes données (défaut : ~/Golem).
+#   dossier : où poser ton code et tes données. Sans argument : le projet
+#   Golem du coffre MonCerveau si le coffre existe, sinon ~/Golem.
 #
 # Ce que fait cette commande :
 #   1. elle récupère le code (clone du dépôt s'il existe un distant, copie
@@ -15,7 +16,10 @@
 #   curl -fsSL https://raw.githubusercontent.com/<dépôt>/main/install.sh | bash
 set -euo pipefail
 
-DOSSIER="${1:-$HOME/Golem}"
+COFFRE="$HOME/Documents/mon-cerveau"
+DEFAUT="$HOME/Golem"
+[ -d "$COFFRE/projets" ] && DEFAUT="$COFFRE/projets/Golem"
+DOSSIER="${1:-$DEFAUT}"
 ICI="$(cd "$(dirname "$0")" && pwd)"
 ORIGINE="$(git -C "$ICI" remote get-url origin 2>/dev/null || true)"
 

@@ -218,7 +218,7 @@ la structure de la Seder Hishtalsh'lut.
 **Une seule commande pour installer**, comme celle d'Hermès Agent :
 
 ```bash
-bash install.sh [dossier]      # défaut : ~/Golem ; pose le code et data/, puis affiche la commande de discussion
+bash install.sh [dossier]      # sans argument : le projet Golem du coffre MonCerveau s'il existe, sinon ~/Golem
 ```
 
 Une fois le dépôt public, la même installation tient en une ligne :
