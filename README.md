@@ -86,7 +86,13 @@ bibliothèque, conformément à l'Option A tranchée le 09/12 :
   `--fournisseurs`, une tâche en argument). C'est l'installation du harnais.
 - **`runtime.py`** : la connexion à un modèle (`ModeleAPI`, deux protocoles ;
   le modèle reste interchangeable), le registre des outils (`Outils`), la
-  boucle d'agent (`BoucleAgent`) et la persistance (`EtatAgent`, `etat.json`).
+  boucle d'agent (`BoucleAgent`), le **capteur déterministe** (`Capteur`, la
+  « leçon amère » : il juge la FIN au lieu de lui faire confiance) et la
+  persistance (`EtatAgent`, `etat.json`).
+- **La mémoire a une pression** (`noyau.Memoire`) : chaque étage a sa capacité
+  (source : MemGPT/Letta et la mémoire plate d'Hermès mesurée à 3 965/4 000
+  caractères) ; ce qui déborde **descend** d'un étage, zéro suppression, et le
+  livre de remembrance recueille ce que la nefesh ne tient pas.
 - **`outils.py`** : **les cinq vases** (`lire`, `ecrire`, `chercher`,
   `executer`, `deleguer`), un par âme, pipés du dépôt officiel d'Hermès Agent.
 - **`providers.py`** : le registre des fournisseurs, voir la section dessous.

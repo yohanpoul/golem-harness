@@ -40,6 +40,7 @@ from outils import construire_vases
 from runtime import (
     VERSION,
     BoucleAgent,
+    Capteur,
     EtatAgent,
     Modele,
     ModeleAPI,
@@ -343,6 +344,7 @@ def demo() -> int:
         simule,
         construire_vases(dossier, lambda: simule),
         journal=print,
+        capteur=Capteur(dossier),
     )
     rapport = boucle.tourner(
         "Écris un fichier prague.txt avec une phrase sur le golem de Prague, "
@@ -474,6 +476,7 @@ def principal(argv: list[str] | None = None) -> int:
             construire_vases(dossier_course, lambda: modele),
             max_tours=args.max_tours,
             journal=print,
+            capteur=Capteur(dossier_course),
         )
         rapport = boucle.tourner(args.tache)
     except ModeleError as exc:

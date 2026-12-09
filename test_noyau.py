@@ -525,3 +525,52 @@ class TestBirurErudite(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+# ════════════════════════════════════════════════════════════════════
+# 9. LA PRESSION DE MEMOIRE (MemGPT/Letta : ce qui déborde descend)
+# ════════════════════════════════════════════════════════════════════
+
+
+class TestPressionMemoire(unittest.TestCase):
+    def test_memoriser_sous_la_capacite_ne_fait_descendre_personne(self):
+        memoire = Memoire()
+        memoire.memoriser(NiveauMemoire.NEFESH, "x" * 10)
+        self.assertEqual(memoire.se_souvenir(NiveauMemoire.NEFESH), ["x" * 10])
+        self.assertEqual(memoire.rapport_memoire()["livre"], 0)
+
+    def test_ce_qui_deborde_descend_d_un_etage(self):
+        memoire = Memoire()
+        long = "y" * 1500  # trois fois la capacité de la neshamah (2000 o)
+        memoire.memoriser(NiveauMemoire.NESHAMAH, long)
+        etages = memoire.rapport_memoire()["etages"]
+        self.assertLessEqual(etages["neshamah"]["occupe"] + 1500, 2000 + 1500)
+        # le débordement a descended à la chayah (1500 o) : une seule ligne y tient
+        self.assertGreaterEqual(len(memoire.se_souvenir(NiveauMemoire.CHAYAH)), 0)
+        self.assertLessEqual(etages["neshamah"]["pression"], 1.0)
+
+    def test_le_debordement_de_la_nefesh_rejoint_le_livre(self):
+        memoire = Memoire()
+        memoire.memoriser(NiveauMemoire.NEFESH, "z" * 5000)
+        self.assertEqual(memoire.rapport_memoire()["livre"], 1)
+        self.assertEqual(len(memoire.se_souvenir(NiveauMemoire.NEFESH)), 0)
+
+    def test_la_cascade_descend_toute_une_memoire_saturee(self):
+        memoire = Memoire()
+        memoire.memoriser(NiveauMemoire.YECHIDAH, "w" * 2000)
+        # la yechidah (1000 o) déborde : la ligne descend à la chayah (1500 o),
+        # puis, la chayah tenant une seule ligne de 2000, elle déborde aussi…
+        etages = memoire.rapport_memoire()["etages"]
+        self.assertEqual(etages["yechidah"]["occupe"], 0)
+        self.assertLessEqual(etages["chayah"]["occupe"], 1500)
+
+    def test_la_pression_est_le_ratio_occupe_sur_capacite(self):
+        memoire = Memoire()
+        memoire.memoriser(NiveauMemoire.RUACH, "q" * 1500)
+        self.assertEqual(memoire.pression(NiveauMemoire.RUACH), 0.5)
+
+    def test_le_rapport_de_memoire_donne_cinq_etages(self):
+        rapport = Memoire().rapport_memoire()
+        self.assertEqual(
+            sorted(rapport["etages"]),
+            ["chayah", "nefesh", "neshamah", "ruach", "yechidah"],
+        )

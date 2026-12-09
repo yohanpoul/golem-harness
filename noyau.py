@@ -250,6 +250,25 @@ class NiveauMemoire(IntEnum):
     YECHIDAH = 5  # la mémoire de l'unique : l'essence (Adam Kadmon)
 
 
+#: La capacité, en caractères, de chaque étage de mémoire. Source : Letta
+#: Code / MemGPT (la « memory pressure » des blocs de mémoire centrale) et la
+#: mémoire plate d'Hermès mesurée à 3 965/4 000 caractères (un tzimtzum
+#: contraint). Plus l'étage est haut, plus la mémoire est condensée : la
+#: nefesh tient les faits du corps, la yechidah tient le point.
+CAPACITE_MEMOIRE: dict[NiveauMemoire, int] = {
+    NiveauMemoire.NEFESH: 4000,
+    NiveauMemoire.RUACH: 3000,
+    NiveauMemoire.NESHAMAH: 2000,
+    NiveauMemoire.CHAYAH: 1500,
+    NiveauMemoire.YECHIDAH: 1000,
+}
+
+
+def _caracteres(lignes: list[str]) -> int:
+    """Le nombre de caractères d'un étage : la mesure de sa pression."""
+    return sum(len(ligne) for ligne in lignes)
+
+
 class Memoire:
     """La mémoire kabbalistique : cinq niveaux, un acte, un moach.
 
@@ -271,8 +290,56 @@ class Memoire:
         self._contraction = False  # moach katnut (True) vs gadlut (False)
 
     def memoriser(self, etage: NiveauMemoire, contenu: str) -> None:
-        """Mémoriser à un étage : c'est un acte (zekhirah), pas un stockage."""
+        """Mémoriser à un étage : c'est un acte (zekhirah), pas un stockage.
+
+        Si l'étage déborde de sa capacité, ce qui déborde DESCEND d'un étage
+        (MemGPT/Letta nomme cela la « memory pressure » ; la Kabbale nomme
+        cela la descente de la lumière). Zéro suppression : le débordement ne
+        disparaît jamais, il descend, et de la nefesh il rejoint le livre.
+        """
         self._etages[etage].append(contenu)
+        self._evouser_cascade()
+
+    def _evouser_cascade(self) -> int:
+        """Faire descendre ce qui déborde, étage haut en étage bas.
+
+        Returns:
+            Le nombre de lignes faites descendre.
+        """
+        total = 0
+        for etage in sorted(self._etages, key=lambda n: n.value, reverse=True):
+            while (
+                self._etages[etage]
+                and _caracteres(self._etages[etage]) > CAPACITE_MEMOIRE[etage]
+            ):
+                ancien = self._etages[etage].pop(0)
+                total += 1
+                inferieur = (
+                    NiveauMemoire(etage.value - 1)
+                    if etage.value > NiveauMemoire.NEFESH.value
+                    else None
+                )
+                cible = (
+                    self._etages[inferieur] if inferieur is not None else self._livre
+                )
+                cible.append(ancien)
+        return total
+
+    def pression(self, etage: NiveauMemoire) -> float:
+        """La pression d'un étage : ce qu'il occupe divisé par sa capacité."""
+        return round(_caracteres(self._etages[etage]) / CAPACITE_MEMOIRE[etage], 3)
+
+    def rapport_memoire(self) -> dict:
+        """L'état de la mémoire : l'occupation et la pression de chaque étage."""
+        etages = {
+            etage.name.lower(): {
+                "occupe": _caracteres(self._etages[etage]),
+                "capacite": CAPACITE_MEMOIRE[etage],
+                "pression": self.pression(etage),
+            }
+            for etage in self._etages
+        }
+        return {"etages": etages, "livre": len(self._livre)}
 
     def se_souvenir(self, etage: NiveauMemoire) -> list[str]:
         """Se souvenir à un étage : ramener le caché dans le présent."""

@@ -23,6 +23,7 @@ from golem import ETAT_DEFAUT, principal
 from noyau import HarnaisKabbalistique, Inscription, NiveauMemoire, StatutGolem
 from runtime import (
     BoucleAgent,
+    Capteur,
     EtatAgent,
     ModeleAPI,
     ModeleCLI,
@@ -531,3 +532,77 @@ class TestModeleCLI(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+# ════════════════════════════════════════════════════════════════════
+# 7. LE CAPTEUR (la « leçon amère » : un capteur objectif entoure la boucle)
+# ════════════════════════════════════════════════════════════════════
+
+
+class TestCapteur(unittest.TestCase):
+    def setUp(self):
+        self.dossier = Path(tempfile.mkdtemp(prefix="golem-test-capteur-"))
+        (self.dossier / "vrai.txt").write_text("bonjour", encoding="utf-8")
+        self.capteur = Capteur(self.dossier)
+        self.outils = construire_outils_defaut(self.dossier)
+
+    def test_une_FIN_sans_texte_est_un_motif(self):
+        verdict = self.capteur.verifier("", [])
+        self.assertFalse(verdict.tenu)
+        self.assertIn("FIN sans texte", verdict.motifs[0])
+
+    def test_un_ecrit_absent_du_disque_est_un_motif(self):
+        verdict = self.capteur.verifier("fin", ["écrit 7 octets dans absent.txt"])
+        self.assertFalse(verdict.tenu)
+        self.assertIn("absent.txt", verdict.motifs[0])
+
+    def test_un_ecrit_present_tient(self):
+        verdict = self.capteur.verifier("vrai.txt écrit", ["écrit 7 octets dans vrai.txt"])
+        self.assertTrue(verdict.tenu)
+
+    def test_un_chemin_nomme_dans_la_FIN_doit_exister(self):
+        verdict = self.capteur.verifier("l'enfant a écrit fantome.txt", [])
+        self.assertFalse(verdict.tenu)
+        self.assertIn("fantome.txt", verdict.motifs[0])
+
+    def test_une_erreur_d_outil_laisse_un_motif(self):
+        verdict = self.capteur.verifier("ok", ["erreur de l'outil : boom"])
+        self.assertFalse(verdict.tenu)
+        self.assertIn("boom", verdict.motifs[0])
+
+    def test_sans_racine_le_capteur_ne_juge_que_le_texte(self):
+        verdict = Capteur(None).verifier("fantome.txt", [])
+        self.assertTrue(verdict.tenu)
+
+    def test_la_boucle_refuse_une_FIN_non_tenue_et_tique(self):
+        """La FIN non tenue traverse la shevirah : le capteur refuse, le
+        tikkun de la faculté yesod fait monter l'être au lieu de clos."""
+        harnais = _harnais()
+        boucle = BoucleAgent(
+            harnais,
+            ModeleSimule(["FIN: l'enfant a écrit fantome.txt"]),
+            self.outils,
+            capteur=Capteur(self.dossier),
+        )
+        rapport = boucle.tourner("Délègue puis clos en disant qu'il a écrit fantome.txt.")
+        self.assertFalse(rapport.termine)
+        self.assertIn("capteur", rapport.echec)
+        self.assertIn("fantome.txt", rapport.echec)
+        historique = harnais.maturation.historique()
+        self.assertTrue(historique)
+        self.assertEqual(historique[-1][1], "yesod")
+
+    def test_la_boucle_tient_une_FIN_veritable(self):
+        harnais = _harnais()
+        boucle = BoucleAgent(
+            harnais,
+            ModeleSimule([
+                'OUTIL: ecrire {"chemin": "note.txt", "contenu": "graine"}',
+                "FIN: note.txt écrit",
+            ]),
+            self.outils,
+            capteur=Capteur(self.dossier),
+        )
+        rapport = boucle.tourner("Écris puis clos.")
+        self.assertTrue(rapport.termine)
+        self.assertEqual(rapport.reponse, "note.txt écrit")

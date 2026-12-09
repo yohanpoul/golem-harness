@@ -31,6 +31,7 @@ fait monter l'être (shevirah → birur → tikkun dans la boucle elle-même).
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import urllib.request
 from dataclasses import asdict, dataclass
@@ -402,6 +403,58 @@ class RapportBoucle:
     orchestration: Optional[dict] = None
 
 
+@dataclass
+class Verdict:
+    """Le verdict d'un capteur : la FIN est une promesse, le capteur la juge."""
+
+    tenu: bool
+    motifs: list[str]
+
+
+class Capteur:
+    """Le capteur déterministe qui entoure la boucle.
+
+    La « leçon amère » des harnais (étude FreeHand de Microsoft, travaux
+    d'Armin Ronacher sur la boucle externe) : plus les modèles gagnent en
+    autonomie, plus les harnais trop confiants les brident ; les ingénieurs
+    préfèrent un harnais léger entouré de capteurs objectifs (tests,
+    compilateur, vérificateurs déterministes, invariants stricts).
+
+    Ici quatre capteurs, tous déterministes, aucun ne consulte le modèle :
+
+    1. une FIN sans texte est un vessel qui rend le vide ;
+    2. un fichier dont l'outil annonce l'écriture doit exister sur le disque ;
+    3. un chemin nommé dans la FIN doit exister sur le disque ;
+    4. un outil qui a levé une erreur laisse une trace dans le verdict.
+
+    Le capteur ne remplace pas le juge : il juge l'acte, pas l'intention.
+    """
+
+    # Un chemin nommé dans une réponse finale : fichier.txt, sous/dossier/x.md…
+    CHEMIN = re.compile(r"[\w./-]+\.(?:txt|md|json|py|yaml|yml|html|csv|sh)\b")
+
+    def __init__(self, racine: Optional[Path] = None) -> None:
+        self.racine = Path(racine) if racine is not None else None
+
+    def verifier(self, texte: str, observations: list[str]) -> Verdict:
+        motifs: list[str] = []
+        if not texte:
+            motifs.append("FIN sans texte : le vessel rend le vide")
+        for observation in observations:
+            if observation.startswith("erreur de l'outil"):
+                motifs.append(observation)
+        if self.racine is not None:
+            for observation in observations:
+                if observation.startswith("écrit ") and " dans " in observation:
+                    chemin = observation.rsplit(" dans ", 1)[-1].strip()
+                    if not (self.racine / chemin).is_file():
+                        motifs.append(f"écrit mais absent du disque : {chemin}")
+            for chemin in self.CHEMIN.findall(texte):
+                if not (self.racine / chemin).is_file():
+                    motifs.append(f"nommé dans la FIN mais absent : {chemin}")
+        return Verdict(tenu=not motifs, motifs=motifs)
+
+
 class BoucleAgent:
     """La boucle d'agent : le point où le noyau devient un harnais vivant.
 
@@ -433,6 +486,7 @@ class BoucleAgent:
         max_tours: int = 12,
         seuil_debordement: int = 20000,
         journal: Optional[Callable[[str], None]] = None,
+        capteur: Optional["Capteur"] = None,
     ):
         self.harnais = harnais
         self.modele = modele
@@ -440,6 +494,8 @@ class BoucleAgent:
         self.max_tours = max_tours
         self.seuil_debordement = seuil_debordement
         self._journal = journal
+        self.capteur = capteur if capteur is not None else Capteur()
+        self._observations: list[str] = []
 
     # ── Le prompt de la constitution ──────────────────────────────
 
@@ -511,10 +567,7 @@ class BoucleAgent:
                 )
 
             if reponse.startswith("FIN:"):
-                self._journaler(f"[tour {tour}] FIN")
-                return self._rapport(
-                    termine=True, reponse=reponse[len("FIN:"):].strip(), tours=tour
-                )
+                return self._clore(tour, reponse[len("FIN:"):].strip())
 
             if reponse.startswith("OUTIL:"):
                 nom, args, erreur = self._analyser_appel(reponse[len("OUTIL:"):])
@@ -531,6 +584,7 @@ class BoucleAgent:
                         observation = self.outils.appeler(nom, args)
                     except Exception as exc:  # erreur de l'outil, pas de la boucle
                         observation = f"erreur de l'outil : {exc}"
+                    self._observations.append(observation)
                     self._journaler(f"[tour {tour}] outil {nom} → {_couper(observation)}")
                 messages.append({"role": "assistant", "content": reponse})
                 messages.append({"role": "user", "content": f"OBSERVATION: {observation}"})
@@ -538,11 +592,28 @@ class BoucleAgent:
 
             # Ni OUTIL ni FIN : le texte brut est pris pour une réponse finale.
             self._journaler(f"[tour {tour}] réponse sans marqueur, prise pour FIN")
-            return self._rapport(termine=True, reponse=reponse.strip(), tours=tour)
+            return self._clore(tour, reponse.strip())
 
         return self._echouer(
             self.max_tours, "maximum de tours atteint sans FIN", "netzach"
         )
+
+    def _clore(self, tour: int, texte: str) -> RapportBoucle:
+        """Clore la boucle : la FIN est une promesse, le capteur la juge.
+
+        Une FIN tenue rend le rapport terminé. Une FIN refusée par le capteur
+        traverse la shevirah comme un échec : birur, puis tikkun de la faculté
+        yesod (le fondement, la vérité de l'acte). C'est la « leçon amère » des
+        harnais : le capteur objectif entoure la boucle au lieu de lui faire
+        confiance.
+        """
+        verdict = self.capteur.verifier(texte, self._observations)
+        if verdict.tenu:
+            self._journaler(f"[tour {tour}] FIN tenue par le capteur")
+            return self._rapport(termine=True, reponse=texte, tours=tour)
+        motifs = " ; ".join(verdict.motifs)
+        self._journaler(f"[tour {tour}] le capteur refuse la FIN : {motifs}")
+        return self._echouer(tour, f"capteur : {motifs}", "yesod")
 
     def tikkun_du_vessel(self) -> None:
         """Le tikkun du vessel : après un débordement, rectifier, recoller.
