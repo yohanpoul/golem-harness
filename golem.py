@@ -202,6 +202,12 @@ def _afficher_rapport(rapport, titre: str = "rapport") -> None:
         f"  être : {rapport.ame} · lettre : {rapport.lettre} · "
         f"collé : {rapport.colle} · tikkuns : {rapport.tikkuns}"
     )
+    if rapport.orchestration:
+        orch = rapport.orchestration
+        print(
+            f"  mochin : {orch['mochin_zeir_anpin']} · "
+            f"zivvug : {orch['zivvug']}"
+        )
 
 
 def demo() -> int:

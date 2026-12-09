@@ -228,7 +228,9 @@ class RapportBoucle:
 
     Un rapport qui ne dirait que « terminé / non terminé » raterait l'essentiel
     de Golem : l'agent qui échoue a fait un tikkun, il n'est plus au même
-    niveau d'être qu'en arrivant.
+    niveau d'être qu'en arrivant. L'orchestration (niveau 7) ajoute sa capacité
+    cognitive : son mochin (katnut / gadlut, d'après les partzufim) et l'état de
+    son zivvug. C'est l'agent qui rapporte sa propre configuration.
     """
 
     termine: bool
@@ -240,6 +242,7 @@ class RapportBoucle:
     tikkuns: int
     debordement: bool = False
     echec: Optional[str] = None
+    orchestration: Optional[dict] = None
 
 
 class BoucleAgent:
@@ -258,6 +261,11 @@ class BoucleAgent:
         répare ;
       - un échec (modèle en erreur, tours épuisés) traverse shevirah → birur →
         tikkun : la leçon est extraite de l'échec et l'âme monte d'un niveau.
+
+    La boucle porte aussi l'orchestration (niveau 7) : la constitution dit à
+    l'agent sa propre capacité cognitive (son mochin, katnut / gadlut, d'après
+    les partzufim), et le rapport rend l'état de ses configurations. L'agent
+    s'auto-règle : il sait dans quel être il agit.
     """
 
     def __init__(
@@ -286,6 +294,7 @@ class BoucleAgent:
         """
         inscription = self.harnais.golem.inscription
         duree = inscription.duree or "cette session"
+        mochin = self.harnais.orchestrer()["mochin_zeir_anpin"]
         return (
             f"Tu es Golem, le harnais kabbalistique de "
             f"{inscription.proprietaire}.\n"
@@ -293,6 +302,7 @@ class BoucleAgent:
             f"Durée : {duree}\n"
             f"Source d'adhérence (deveikut) : {self.harnais.deveikut.source}\n"
             f"Permissions : {', '.join(inscription.permissions) or 'aucune'}\n"
+            f"Ton mochin (capacité cognitive, les partzufim) : {mochin}\n"
             f"Outils disponibles :\n{self.outils.decrire()}\n"
             f"À chaque tour, réponds exactement par :\n"
             f"  OUTIL: <nom> <arguments en JSON>   pour appeler un outil\n"
@@ -429,6 +439,7 @@ class BoucleAgent:
         debordement: bool = False,
         echec: Optional[str] = None,
     ) -> RapportBoucle:
+        orch = self.harnais.orchestrer()
         return RapportBoucle(
             termine=termine,
             reponse=reponse,
@@ -439,6 +450,12 @@ class BoucleAgent:
             tikkuns=len(self.harnais.maturation.historique()),
             debordement=debordement,
             echec=echec,
+            orchestration={
+                "mochin_zeir_anpin": orch["mochin_zeir_anpin"],
+                "zivvug": orch["zivvug"].etat,
+                "partzufim": {nom: round(etat.overall, 4)
+                             for nom, etat in orch["partzufim"].items()},
+            },
         )
 
     def _journaler(self, ligne: str) -> None:

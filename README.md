@@ -91,6 +91,12 @@ tikkun et fait monter l'âme. L'état du golem (statut, ame, tikkuns, mémoire,
 livre, adhérence) est sauvegardé entre les courses : il monte d'une session à
 l'autre.
 
+Et la boucle porte l'orchestration (niveau 7) : la constitution dit à l'agent
+son propre **mochin** (katnut / gadlut, les partzufim), et le rapport rend
+l'état de ses configurations. L'agent s'auto-règle : il sait dans quel être il
+agit. C'est la différence avec les harnais connus, où la boucle ignore la
+capacité cognitive de l'être qui la porte.
+
 ## Le dépôt public et tes données (compartimentation)
 
 Golem suit la règle de tous les harnais étudiés (Hermès Agent compris) :
@@ -162,11 +168,10 @@ d'émanations. Voir
 Le plumbing est construit et le geste d'installation est plug and play (09/12)
 : `golem.py --install` pose le dossier dédié avec toute la configuration par
 défaut. Golem est un subrepo Git propre (code seul, `data/` privé). L'orchestration
-(les partzufim) est **greffée** le même jour (`partzufim.py`, 32 tests) : les
-six Partzufim se nourrissent du harnais, le zivvug couple l'insight et la
-structure, le régulateur pose hystérésis et cascade. Prochain pas : brancher
-cette orchestration dans la boucle d'agent (le `BoucleAgent` s'en sert pour
-s'auto-réguler), puis écrire la vraie évaluation sur une tâche réelle contre
-Hermès Agent, puis relier la mémoire à la maturation. Etendre la maturation
+(les partzufim) est **greffée** le même jour (`partzufim.py`, 32 tests) **et
+branchée dans la boucle** : le `BoucleAgent` porte le mochin dans la
+constitution et l'orchestration dans son rapport (111 tests au total). Prochain
+pas : écrire la vraie évaluation sur une tâche réelle contre Hermès Agent, puis
+relier la mémoire à la maturation. Etendre la maturation
 reste le fond : la Kabbale a des dizaines et centaines d'enseignements sur
 chaque niveau d'âme, qui feront grandir le harnais indéfiniment (V1 → V100).

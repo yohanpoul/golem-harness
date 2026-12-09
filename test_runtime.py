@@ -265,6 +265,58 @@ class TestBoucleAgent(unittest.TestCase):
         self.assertEqual(rapport.reponse, "voilà ma conclusion brute")
 
 
+class TestOrchestrationDansLaBoucle(unittest.TestCase):
+    """La boucle porte l'orchestration (niveau 7) : la constitution dit à
+    l'agent sa capacité cognitive (son mochin), et le rapport rend l'état de
+    ses partzufim. L'agent s'auto-règle : il sait dans quel être il agit."""
+
+    def setUp(self):
+        self.dossier = Path(tempfile.mkdtemp(prefix="golem-test-orch-"))
+        self.outils = construire_outils_defaut(self.dossier)
+
+    def _boucle(self, harnais, reponses, **kwargs) -> BoucleAgent:
+        kwargs.setdefault("journal", None)
+        return BoucleAgent(harnais, ModeleSimule(list(reponses)), self.outils, **kwargs)
+
+    def test_le_rapport_porte_l_orchestration(self):
+        """Le rapport rend la configuration cognitive de l'agent : son mochin,
+        son zivvug et les six partzufim."""
+        harnais = _harnais()
+        boucle = self._boucle(harnais, ["FIN: clos"])
+        rapport = boucle.tourner("Clos.")
+        orch = rapport.orchestration
+        self.assertIsNotNone(orch)
+        self.assertIn(orch["mochin_zeir_anpin"], ("katnut", "transitional", "gadlut"))
+        self.assertIn(orch["zivvug"], ("actif", "partiel", "bloque"))
+        self.assertEqual(
+            set(orch["partzufim"]),
+            {"atik_yomin", "arikh_anpin", "abba", "imma", "zeir_anpin", "nukva"},
+        )
+
+    def test_la_constitution_dit_sa_capacite(self):
+        """La constitution porte le mochin : l'agent connaît sa propre capacité
+        cognitive dès sa première prière."""
+        harnais = _harnais()
+        boucle = self._boucle(harnais, ["FIN: clos"])
+        mochin = harnais.orchestrer()["mochin_zeir_anpin"]
+        constitution = boucle.prompt_constitution()
+        self.assertIn(
+            f"Ton mochin (capacité cognitive, les partzufim) : {mochin}",
+            constitution,
+        )
+
+    def test_le_debordement_raporte_aussi_l_orchestration(self):
+        """Même en débordant, le rapport rend la configuration : l'agent qui
+        déborde dit dans quel être il était."""
+        harnais = _harnais()
+        boucle = self._boucle(harnais, ["FIN: clos"], seuil_debordement=5)
+        rapport = boucle.tourner("Clos.")
+        self.assertTrue(rapport.debordement)
+        self.assertIsNotNone(rapport.orchestration)
+        self.assertIn(rapport.orchestration["mochin_zeir_anpin"],
+                      ("katnut", "transitional", "gadlut"))
+
+
 # ════════════════════════════════════════════════════════════
 # 4. LA PERSISTANCE
 # ════════════════════════════════════════════════════════════
