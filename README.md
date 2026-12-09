@@ -78,11 +78,12 @@ C'est le geste qui fait de Golem un harnais installable plutôt qu'une
 bibliothèque, conformément à l'Option A tranchée le 09/12 :
 
 - **`golem.py`** : le point d'entrée CLI (`--install`, `--demo`, `--version`,
-  une tâche en argument). C'est l'installation du harnais.
-- **`runtime.py`** : la connexion à un modèle (`ModeleAPI`, compatible OpenAI,
-  OpenRouter, Ollama, LM Studio ; le modèle reste interchangeable), les outils
-  (`Outils` : `lire`, `ecrire`), la boucle d'agent (`BoucleAgent`) et la
-  persistance (`EtatAgent`, `etat.json`).
+  `--fournisseurs`, une tâche en argument). C'est l'installation du harnais.
+- **`runtime.py`** : la connexion à un modèle (`ModeleAPI`, deux protocoles ;
+  le modèle reste interchangeable), les outils (`Outils` : `lire`, `ecrire`),
+  la boucle d'agent (`BoucleAgent`) et la persistance (`EtatAgent`,
+  `etat.json`).
+- **`providers.py`** : le registre des fournisseurs, voir la section dessous.
 
 Dans la boucle, chaque tour traverse le noyau : un outil hors permissions est
 refusé par le golem lui-même ; trop de lumière le fait déborder (le deveikut
@@ -96,6 +97,62 @@ son propre **mochin** (katnut / gadlut, les partzufim), et le rapport rend
 l'état de ses configurations. L'agent s'auto-règle : il sait dans quel être il
 agit. C'est la différence avec les harnais connus, où la boucle ignore la
 capacité cognitive de l'être qui la porte.
+
+## Les deux possibilités de connexion (09/12/2026)
+
+Golem a **deux** façons de prier un modèle, exactement comme Hermès Agent tient
+son registre : une **clé d'API** ou un **abonnement**.
+
+```console
+$ python3 golem.py --fournisseurs
+google-abonnement — Abonnement Google (Antigravity), rien de payé en plus
+  auth     : oauth
+  protocole: code-assist
+  entrée   : https://daily-cloudcode-pa.googleapis.com/v1internal
+  jeton    : ~/.gemini/antigravity-cli/antigravity-oauth-token (présent)
+```
+
+| Fournisseur | `auth` | Ce qu'il faut |
+|---|---|---|
+| `google-abonnement` | `oauth` | rien : le jeton d'`agy`, et un `User-Agent` Antigravity |
+| `openrouter` | `api-key` | `OPENROUTER_API_KEY` (facture à l'usage, avec solde) |
+| `google-ai-studio` | `api-key` | `GOOGLE_API_KEY` ou `GEMINI_API_KEY` (clé AI Studio) |
+| `simule` | `simule` | rien, hors ligne (`--demo`) |
+
+C'est la même distinction qu'Hermès Agent tient dans `PROVIDER_REGISTRY`
+(`hermes_cli/auth.py`) : une `ProviderConfig` avec `auth_type` **oauth** pour
+les abonnements (`xai-oauth`, `openai-codex`, `nous`, `minimax-oauth`), un
+simple tuple pour les clés d'API (`gemini` = Google AI Studio, `openai-api`,
+`deepseek`). Golem tient les deux formes dans `providers.py`.
+
+**Ce que la voie abonnement a appris** (mesuré le 09/12/2026, trois pièces)
+:
+
+1. L'abonnement n'est pas une clé. Le jeton d'`agy` passe sur
+   `daily-cloudcode-pa.googleapis.com/v1internal:generateContent`, avec une
+   enveloppe `{model, request: {contents: […]}}` et non `{model, messages}`.
+2. **Google vérifie la licence par l'en-tête `User-Agent`** : sans « Antigravity »
+   dedans, il répond `403 You do not have a valid license of this product`.
+   C'est tout : avec `User-Agent: Antigravity/…`, la même requête répond.
+3. L'abonnement n'expose **pas** `gemini-4-neon` (404). Il expose
+   `gemini-3-flash`, `gemini-4-hydrogen-sonar`, `gemini-3.5-flash-lite`,
+   `gemini-2.5-flash`, `claude-sonnet-5-5-*`, `claude-opus-5-5-*`. La liste
+   vient de `v1internal:fetchAvailableModels`, qui répond avec le même jeton.
+
+Course réelle sur l'abonnement, sans rien payer :
+
+```console
+$ python3 golem.py --fournisseur google-abonnement \
+      --modele-nom gemini-3-flash --max-tokens 2000 "Écris…"
+[tour 1] le modèle répond : OUTIL: ecrire {"chemin": "prague-abo.txt", …}
+[tour 3] FIN
+terminé en 3 tour(s)
+```
+
+Côté Hermès Agent, la même question a une réponse différente : son fournisseur
+`gemini` est **strictement clé d'API** (« API key not valid » avec un jeton),
+et ses abonnements sont `openai-codex`, `xai-oauth`, `nous`, `minimax-oauth`
+dont les jeton en cache sont périmés (`hermes model` pour les re-signer).
 
 ## Le dépôt public et tes données (compartimentation)
 

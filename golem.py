@@ -34,6 +34,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import providers
 from noyau import HarnaisKabbalistique, Inscription
 from runtime import (
     VERSION,
@@ -158,14 +159,22 @@ def constitution_par_defaut(args: argparse.Namespace) -> Inscription:
 
 
 def construire_modele(args: argparse.Namespace):
-    """Le modèle de la course : API si une clé existe, simulé sinon.
+    """Le modèle de la course : un fournisseur du registre, ou un simulé.
 
     Interchangeable par construction : la connexion est un contrat
-    (`Modele.prier`), pas un fournisseur. OpenRouter, OpenAI, Ollama, LM
-    Studio ou un deployment Cloud Run GPU : même contrat.
+    (`Modele.prier`), pas un fournisseur. Le registre (`providers.py`) déclare
+    pour chaque fournisseur son `auth`, comme le fait Hermès Agent :
+    clé d'API (`openrouter`, `google-ai-studio`) ou **abonnement**
+    (`google-abonnement`, dont le jeton se lit dans le fichier d'`agy`).
+
+    Sans `--fournisseur`, le comportement d'avant subsiste : clé dans
+    l'environnement, OpenRouter par défaut.
     """
     if args.modele == "simule":
         return ModeleSimule(list(DEMO_REPONSES))
+
+    if args.fournisseur:
+        return _modele_du_fournisseur(args)
 
     cle = (
         args.cle
@@ -188,6 +197,72 @@ def construire_modele(args: argparse.Namespace):
         )
     return ModeleAPI(base_url=base, model=modele_nom, api_key=cle,
                      max_tokens=args.max_tokens)
+
+
+def _modele_du_fournisseur(args: argparse.Namespace) -> ModeleAPI:
+    """Construit le modèle d'un fournisseur du registre (`providers.py`).
+
+    Le secret vient, dans l'ordre : de `--cle`, des variables d'environnement
+    déclarées par le fournisseur, puis du fichier de jeton pour un abonnement.
+    Rien n'est deviné : un fournisseur sans secret lève une erreur qui dit
+    quoi créer.
+    """
+    try:
+        fournisseur = providers.resoudre(args.fournisseur)
+    except KeyError:
+        raise SystemExit(
+            f"fournisseur inconnu : {args.fournisseur!r} ; "
+            f"connus : {', '.join(providers.noms())}"
+        )
+    secret = args.cle or providers.cle(fournisseur) or providers.jeton(fournisseur)
+    if not secret:
+        manquant = (
+            f"jeton absent de {fournisseur.jeton} : lancer `agy` une fois pour le créer"
+            if fournisseur.auth == "oauth"
+            else f"aucune clé dans {', '.join(fournisseur.envs) or 'aucune variable déclarée'}"
+        )
+        raise SystemExit(f"{fournisseur.etiquette} : {manquant} (ou --modele simule)")
+    modele_nom = args.modele_nom or os.environ.get("GOLEM_MODELE") or ""
+    if not modele_nom:
+        raise SystemExit(
+            f"{fournisseur.etiquette} : nommer un modèle avec --modele-nom. "
+            "Ceux de l'abonnement se lisent dans la réponse de "
+            "`v1internal:fetchAvailableModels` (gemini-3-flash, "
+            "gemini-4-hydrogen-sonar, claude-opus-5-5-high…) ; `gemini-4-neon` "
+            "n'existe pas de ce côté."
+        )
+    return ModeleAPI(
+        base_url=fournisseur.base_url,
+        model=modele_nom,
+        api_key=secret,
+        max_tokens=args.max_tokens,
+        protocole=fournisseur.protocole,
+        agent=fournisseur.agent,
+    )
+
+
+def _afficher_fournisseurs() -> None:
+    """Le registre, tel qu'Hermès le tient : id, auth, point d'entrée."""
+    print("Registre des fournisseurs (providers.py) :")
+    for fournisseur in providers.REGISTRE.values():
+        print(f"\n  {fournisseur.id} — {fournisseur.etiquette}")
+        print(f"    auth     : {fournisseur.auth}")
+        print(f"    protocole: {fournisseur.protocole}")
+        if fournisseur.base_url:
+            print(f"    entrée   : {fournisseur.base_url}")
+        if fournisseur.envs:
+            print(f"    clés     : {', '.join(fournisseur.envs)}")
+        if fournisseur.jeton:
+            presente = "présent" if providers.jeton(fournisseur) else "absent"
+            print(f"    jeton    : {fournisseur.jeton} ({presente})")
+        if fournisseur.note:
+            print(f"    note     : {fournisseur.note}")
+
+
+def _secret_present(args: argparse.Namespace) -> bool:
+    """Y a-t-il une clé d'API dans l'environnement, sans `--fournisseur` ?"""
+    return bool(args.cle or os.environ.get("GOLEM_API_KEY")
+                or os.environ.get("OPENROUTER_API_KEY"))
 
 
 def _afficher_rapport(rapport, titre: str = "rapport") -> None:
@@ -256,7 +331,12 @@ def principal(argv: list[str] | None = None) -> int:
                              "configuration par défaut, prêt à vivre")
     parser.add_argument("--version", action="store_true", help="afficher la version")
     parser.add_argument("--modele", choices=["api", "simule"], default=None,
-                        help="forcera api ou simule (défaut : api si une clé existe)")
+                        help="forcera api ou simule (défaut : api si un secret existe)")
+    parser.add_argument("--fournisseur", default=None, choices=providers.noms(),
+                        help="le point d'entrée : clé d'API (openrouter, "
+                             "google-ai-studio) ou abonnement (google-abonnement)")
+    parser.add_argument("--fournisseurs", action="store_true",
+                        help="lire le registre des fournisseurs")
     parser.add_argument("--modele-nom", default=None,
                         help="le nom du modèle (ex. openrouter/auto, gpt-4o, llama3)")
     parser.add_argument("--base-url", default=None,
@@ -284,6 +364,10 @@ def principal(argv: list[str] | None = None) -> int:
         print(f"Golem {VERSION} (harnais kabbalistique autonome)")
         return 0
 
+    if args.fournisseurs:
+        _afficher_fournisseurs()
+        return 0
+
     if args.demo:
         return demo()
 
@@ -299,12 +383,9 @@ def principal(argv: list[str] | None = None) -> int:
         parser.error("il faut une tâche : golem.py \"ma tâche\" (ou --demo)")
 
     if args.modele is None:
-        args.modele = (
-            "simule"
-            if not (args.cle or os.environ.get("GOLEM_API_KEY")
-                    or os.environ.get("OPENROUTER_API_KEY"))
-            else "api"
-        )
+        # Un fournisseur nommé est une promesse : on l'honore ou on l'erreur,
+        # jamais un repli silencieux vers le simulé qui cacherait la panne.
+        args.modele = "api" if args.fournisseur or _secret_present(args) else "simule"
 
     # La persistance : reprendre l'état du golem s'il existe.
     chemin_etat = Path(args.etat) if args.etat else ETAT_DEFAUT

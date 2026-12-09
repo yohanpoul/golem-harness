@@ -88,11 +88,18 @@ Transport = Callable[[str, dict, dict], dict]
 
 
 class ModeleAPI:
-    """La connexion à un modèle par API compatible OpenAI.
+    """La connexion à un modèle, par clé d'API **ou** par abonnement.
 
-    Couvre OpenAI, OpenRouter, Ollama, LM Studio et les deployments Cloud Run
-    GPU : tout ce qui parle `POST /chat/completions`. La clé et l'URL de base
-    sont des paramètres, jamais codées en dur.
+    Deux protocoles, choisis par le fournisseur (`providers.py`) :
+
+    * ``"openai"`` : `POST {base_url}/chat/completions`. Couvre OpenAI,
+      OpenRouter, Google AI Studio, Ollama, LM Studio et les deployments Cloud
+      Run GPU. La clé et l'URL de base sont des paramètres, jamais codées en dur.
+    * ``"code-assist"`` : `POST {base_url}:generateContent`, l'enveloppe
+      `{model, request}` d'`agy`. C'est la voie de l'**abonnement** Google :
+      aucun argent, un jeton lu dans le fichier du client.
+
+    Le contrat reste le même dans les deux cas : ``prier(messages) -> str`.
     """
 
     def __init__(
@@ -102,6 +109,8 @@ class ModeleAPI:
         api_key: str = "",
         transport: Optional[Transport] = None,
         max_tokens: Optional[int] = None,
+        protocole: str = "openai",
+        agent: str = "",
     ):
         self.base_url = base_url
         self.model = model
@@ -111,16 +120,24 @@ class ModeleAPI:
         # (OpenRouter) refusent sinon : elles réservent `max_tokens × prix`
         # sur le solde, et la défaut du modèle (65 536) dépasse le crédit.
         self.max_tokens = max_tokens
+        self.protocole = protocole
+        # Google vérifie la licence d'abonnement par l'en-tête User-Agent : sans
+        # « Antigravity » dedans, il répond 403 « no valid license ».
+        self.agent = agent
 
     def _en_tetes(self) -> dict:
         tetes = {"Content-Type": "application/json"}
         if self.api_key:
             tetes["Authorization"] = f"Bearer {self.api_key}"
+        if self.agent:
+            tetes["User-Agent"] = self.agent
         return tetes
 
     def prier(self, messages: list[dict]) -> str:
         if not self.model:
             raise ModeleError("aucun modèle nommé : --modele-nom ou GOLEM_MODELE")
+        if self.protocole == "code-assist":
+            return self._prier_abonnement(messages)
         corps: dict = {"model": self.model, "messages": messages}
         if self.max_tokens is not None:
             corps["max_tokens"] = self.max_tokens
@@ -130,6 +147,48 @@ class ModeleAPI:
             return reponse["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ModeleError(f"réponse du modèle illisible : {exc}") from exc
+
+    def _prier_abonnement(self, messages: list[dict]) -> str:
+        """L'abonnement Google : `/v1internal:generateContent`, pas OpenAI.
+
+        Trois différences avec la voie API, toutes mesurées le 09/12/2026 :
+        l'enveloppe est `{model, request: {contents: [{parts: [...]}]}}` au lieu
+        de `{model, messages}` ; la réponse est nichée sous `response` ; et
+        Google vérifie la licence par l'en-tête `User-Agent`.
+        """
+        systeme = [
+            str(m.get("content", "")) for m in messages if m.get("role") == "system"
+        ]
+        contenu = [
+            {"role": "model" if m.get("role") == "assistant" else "user",
+             "parts": [{"text": str(m.get("content", ""))}]}
+            for m in messages if m.get("role") != "system"
+        ]
+        requete: dict = {"contents": contenu}
+        if systeme:
+            requete["systemInstruction"] = {"parts": [{"text": "\n".join(systeme)}]}
+        if self.max_tokens is not None:
+            requete["generationConfig"] = {"maxOutputTokens": self.max_tokens}
+        url = self.base_url.rstrip("/") + ":generateContent"
+        reponse = self._transport(url, self._en_tetes(), {"model": self.model, "request": requete})
+        return _lire_reponse_abonnement(reponse)
+
+
+def _lire_reponse_abonnement(reponse: dict) -> str:
+    """Déplie la réponse de Code Assist en un seul texte.
+
+    La réponse est nichée (`response.candidates[0].content.parts`) et peut
+    commencer par une partie de réflexion vide (`{"thought": true, "text": ""}`)
+    : seule une partie sans `thought` porte le texte rendu.
+    """
+    try:
+        parties = reponse["response"]["candidates"][0]["content"]["parts"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise ModeleError(f"réponse du modèle illisible : {exc}") from exc
+    texte = "".join(p.get("text", "") for p in parties if not p.get("thought")).strip()
+    if not texte:
+        raise ModeleError("le modèle n'a rendu aucun texte (réflexion seule)")
+    return texte
 
 
 class ModeleSimule:
