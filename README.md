@@ -6,6 +6,9 @@ même titre que Pi, Hermès Agent ou Claude Code) ; et son orchestration (les
 partzufim), greffée le 09/12/2026 depuis Etz Chaim AI. Le noyau tourne :
 `python3 noyau.py` ; l'orchestration tourne : `python3 partzufim.py` ; le
 harnais complet s'installe et se lance :
+
+Un clic suffit aussi : l'app **Golem** dans tes Applications ouvre un terminal
+dans `projets/Golem` et lance la conversation.
 `python3 golem.py --install`, `python3 golem.py --demo` ou
 `python3 golem.py "ma tâche"` ; les tests :
 `python3 -m unittest test_noyau test_runtime test_golem test_partzufim`.
