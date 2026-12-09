@@ -14,18 +14,60 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from golem import (
     CONSTITUTION_PAR_DEFAUT,
     INDEX_MEMOIRE,
     LIVRE_ENTETE,
+    _discuter,
     installer,
 )
-from noyau import Inscription
+from noyau import HarnaisKabbalistique, Inscription
+from runtime import BoucleAgent, ModeleSimule, construire_outils_defaut
 
 
 def _lire(chemin: Path) -> str:
     return chemin.read_text(encoding="utf-8")
+
+
+class TestChat(unittest.TestCase):
+    """L'expérience d'usage (le sixième point de la barre V1) : discuter avec
+    le golem. Un message par tour de la boucle, l'état persisté entre les
+    messages, `quit` pour sortir."""
+
+    def test_le_chat_discute_puis_persiste_l_etat(self):
+        with tempfile.TemporaryDirectory() as dossier:
+            chemin_etat = Path(dossier) / "etat.json"
+            harnais = HarnaisKabbalistique(
+                Inscription(portee="un test", permissions=["lire", "ecrire"]),
+                source="la Torah",
+            )
+            harnais.demarrer()
+            boucle = BoucleAgent(
+                harnais,
+                ModeleSimule(["FIN: bonjour, je suis le golem."]),
+                construire_outils_defaut(Path(dossier)),
+            )
+            with mock.patch("builtins.input",
+                            side_effect=["Dis bonjour.", "quit"]):
+                code = _discuter(boucle, harnais, chemin_etat)
+            self.assertEqual(code, 0)
+            self.assertTrue(chemin_etat.exists())
+            etat = json.loads(chemin_etat.read_text(encoding="utf-8"))
+            self.assertIn("ame", etat)
+
+    def test_le_chat_sort_sur_un_fin_de_flux(self):
+        """Un EOFError (Ctrl-D) sort proprement au lieu de tuer le programme."""
+        with tempfile.TemporaryDirectory() as dossier:
+            harnais = HarnaisKabbalistique(
+                Inscription(portee="un test", permissions=["lire", "ecrire"]),
+            )
+            boucle = BoucleAgent(harnais, ModeleSimule(["FIN: clos."]),
+                                 construire_outils_defaut(Path(dossier)))
+            with mock.patch("builtins.input", side_effect=EOFError):
+                self.assertEqual(_discuter(boucle, harnais,
+                                           Path(dossier) / "etat.json"), 0)
 
 
 class TestInstallation(unittest.TestCase):

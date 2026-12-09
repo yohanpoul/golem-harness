@@ -283,6 +283,37 @@ def _secret_present(args: argparse.Namespace) -> bool:
                 or os.environ.get("OPENROUTER_API_KEY"))
 
 
+def _discuter(boucle: "BoucleAgent", harnais, chemin_etat: Path) -> int:
+    """Discuter avec le golem : un message par tour de la boucle.
+
+    L'expérience d'usage (le sixième point de la barre V1). Le golem garde son
+    état entre les messages : la conversation continue, l'être monte par
+    tikkun, et chaque message est persisté dans `etat.json`. `quit` sort.
+    """
+    print("Golem, harnais kabbalistique. Écris ta tâche ou ta question ;")
+    print("'quit' pour sortir. Chaque message est un tour de la boucle.\n")
+    while True:
+        try:
+            texte = input("toi> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if not texte:
+            continue
+        if texte.lower() in {"quit", "exit", ":q"}:
+            break
+        try:
+            rapport = boucle.tourner(texte)
+        except ModeleError as exc:
+            print(f"[échec] le modèle n'a pas répondu : {exc}\n")
+            continue
+        _afficher_rapport(rapport)
+        _afficher_birur(harnais)
+        chemin = etat_du_harnais(harnais).sauvegarder(chemin_etat)
+        print(f"[état] persisté : {chemin}\n")
+    return 0
+
+
 def _afficher_birur(harnais) -> None:
     """Le birur, tel que la Kabbale le compte : ce qui monte, ce qui reste.
 
@@ -394,6 +425,10 @@ def principal(argv: list[str] | None = None) -> int:
                         help=f"chemin de l'état persisté (défaut : {ETAT_DEFAUT})")
     parser.add_argument("--max-tours", type=int, default=12,
                         help="nombre maximum de tours de la boucle (défaut : 12)")
+    parser.add_argument("--chat", action="store_true",
+                        help="discuter avec le golem : un message par tour de "
+                             "la boucle, l'état persisté entre les messages "
+                             "(l'expérience d'usage, sixième point de la V1)")
     parser.add_argument("--seuil-debordement", type=int, default=20000,
                         help="lumière que le vessel tient avant de déborder "
                              "(défaut : 20000 ; un seuil minuscule prouve que "
@@ -438,8 +473,8 @@ def principal(argv: list[str] | None = None) -> int:
                 print(f"  · {chemin.relative_to(dossier)}")
         return 0
 
-    if not args.tache:
-        parser.error("il faut une tâche : golem.py \"ma tâche\" (ou --demo)")
+    if not args.tache and not args.chat:
+        parser.error("il faut une tâche : golem.py \"ma tâche\" (ou --chat, ou --demo)")
 
     if args.modele is None:
         # Un fournisseur nommé est une promesse : on l'honore ou on l'erreur,
@@ -483,6 +518,8 @@ def principal(argv: list[str] | None = None) -> int:
             capteur=Capteur(dossier_course),
             seuil_debordement=args.seuil_debordement,
         )
+        if args.chat:
+            return _discuter(boucle, harnais, chemin_etat)
         rapport = boucle.tourner(args.tache)
     except ModeleError as exc:
         print(f"[échec] le modèle n'a pas répondu : {exc}")

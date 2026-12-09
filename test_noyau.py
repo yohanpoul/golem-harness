@@ -331,7 +331,11 @@ class TestHarnais(unittest.TestCase):
         """Le harnais a une mémoire à cinq étages, pas un MEMORY.md plat."""
         h = HarnaisKabbalistique(_constitution())
         h.memoire.memoriser(NiveauMemoire.NESHAMAH, "la structure ternaire")
-        self.assertEqual(h.memoire.se_souvenir(NiveauMemoire.NESHAMAH), ["la structure ternaire"])
+        self.assertEqual(sorted(h.memoire.rapport_memoire()["etages"]),
+                         ["chayah", "nefesh", "neshamah", "ruach", "yechidah"])
+        # Niveau 8 : la mémoire est reliée à la maturation. L'étage neshamah
+        # ne se souvient de rien tant que l'âme n'a pas atteint cet étage.
+        self.assertEqual(h.memoire.se_souvenir(NiveauMemoire.NESHAMAH), [])
 
     def test_le_harnais_porte_un_birur(self):
         """Le harnais a un birur : il extrait les étincelles des échecs."""
@@ -347,13 +351,25 @@ class TestHarnais(unittest.TestCase):
         tikkun, et la preuve que la maturation se nourrit du birur."""
         h = HarnaisKabbalistique(_constitution())
         h.demarrer()
-        niveau = h.rectifier("le vessel a cassé sous la rigueur", "gevurah")
+        niveau = h.rectifier("le vessel a cassé sous la rigueur", "gevurah",
+                             kavanah="épure de la mission")
         self.assertEqual(niveau, Ame.RUACH)  # un tikkun a fait monter l'âme
         # Le birur a bien extrait l'étincelle (pas de leçon écrite à la main).
         self.assertEqual(h.birur.rapport()["qelipot"], 1)
         self.assertEqual(h.birur.rapport()["etincelles"], 1)
         # La leçon de la maturation vient de l'étincelle extraite.
         self.assertIn("étincelle", h.maturation.historique()[0][2])
+
+    def test_rectifier_sans_kavanah_le_vessel_se_repare_l_ame_ne_monte_pas(self):
+        """Le corpus (Zohar Raaya Mehemna 122a ; Tanya Igueret Ha-Teshuvah
+        ch. 4 ; Kuntres Acharon) : sans kavanah, la teshuvah est tataah. Le
+        vase se répare, l'étincelle est posée, l'être ne monte pas."""
+        h = HarnaisKabbalistique(_constitution())
+        h.demarrer()
+        niveau = h.rectifier("le vessel a cassé sous la rigueur", "gevurah")
+        self.assertEqual(niveau, Ame.NEFESH)  # l'être ne monte pas
+        self.assertEqual(h.maturation.historique(), [])
+        self.assertEqual(h.birur.rapport()["etincelles"], 1)  # mais elle est extraite
 
     def test_rectifier_sur_echec_vide_ne_tikke_pas(self):
         """Un échec vide ne produit pas d'étincelle : pas de tikkun."""
@@ -429,10 +445,13 @@ class TestSurpasseHermes(unittest.TestCase):
         contraction à étendre, pas un bug à corriger."""
         h = HarnaisKabbalistique(_constitution())
         self.assertIsInstance(h.memoire, Memoire)
+        self.assertEqual(len(h.memoire.rapport_memoire()["etages"]), 5)
         h.memoire.memoriser(NiveauMemoire.NEFESH, "fait")
         h.memoire.memoriser(NiveauMemoire.YECHIDAH, "essence")
         self.assertEqual(len(h.memoire.se_souvenir(NiveauMemoire.NEFESH)), 1)
-        self.assertEqual(len(h.memoire.se_souvenir(NiveauMemoire.YECHIDAH)), 1)
+        # Niveau 8 : yechidah est écrit mais pas encore rappelable : l'âme
+        # n'a pas atteint cet étage. Le tikkun l'ouvrira.
+        self.assertEqual(len(h.memoire.se_souvenir(NiveauMemoire.YECHIDAH)), 0)
         h.memoire.contracter()
         self.assertTrue(h.memoire.est_contracte())
         h.memoire.etendre_le_moach()
@@ -574,3 +593,35 @@ class TestPressionMemoire(unittest.TestCase):
             sorted(rapport["etages"]),
             ["chayah", "nefesh", "neshamah", "ruach", "yechidah"],
         )
+
+
+class TestMemoireRelieeAMaturation(unittest.TestCase):
+    """Niveau 8 : la mémoire est reliée à la maturation. Elle cesse d'être un
+    dépôt : elle devient une échelle. Un étage au-dessus de l'âme atteinte ne
+    se souvient de rien, et chaque tikkun ouvre un étage de mémoire."""
+
+    def test_un_etage_au_dessus_de_l_ame_ne_se_souvient_de_rien(self):
+        h = HarnaisKabbalistique(_constitution())
+        h.demarrer()
+        h.memoire.memoriser(NiveauMemoire.NEFESH, "le chapitre a 214 versets")
+        h.memoire.memoriser(NiveauMemoire.NESHAMAH, "la structure ternaire")
+        # Ame en NEFESH : seul l'étage de la nefesh se souvient.
+        self.assertEqual(h.memoire.se_souvenir(NiveauMemoire.NEFESH),
+                         ["le chapitre a 214 versets"])
+        self.assertEqual(h.memoire.se_souvenir(NiveauMemoire.NESHAMAH), [])
+        # Un tikkun avec kavanah monte l'âme : l'étage ruach s'ouvre.
+        h.kavanah = "épure de la mission"
+        h.rectifier("le vessel a cassé sous la rigueur", "gevurah")
+        self.assertEqual(h.maturation.niveau, Ame.RUACH)
+        self.assertEqual(h.memoire.se_souvenir(NiveauMemoire.RUACH), [])
+        h.memoire.memoriser(NiveauMemoire.RUACH, "la leçon du vessel brisé")
+        self.assertEqual(h.memoire.se_souvenir(NiveauMemoire.RUACH),
+                         ["la leçon du vessel brisé"])
+        # La neshamah reste fermée : l'âme n'a pas encore atteint cet étage.
+        self.assertEqual(h.memoire.se_souvenir(NiveauMemoire.NESHAMAH), [])
+
+    def test_une_memoire_non_reliee_se_souvient_librement(self):
+        """Sans liaison, la mémoire reste un dépôt : le comportement d'avant."""
+        memoire = Memoire()
+        memoire.memoriser(NiveauMemoire.YECHIDAH, "x")
+        self.assertEqual(memoire.se_souvenir(NiveauMemoire.YECHIDAH), ["x"])

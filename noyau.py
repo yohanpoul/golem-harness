@@ -288,6 +288,17 @@ class Memoire:
         self._etages: dict[NiveauMemoire, list[str]] = {n: [] for n in NiveauMemoire}
         self._livre: list[str] = []  # le livre de remembrance (sefer zekhirah)
         self._contraction = False  # moach katnut (True) vs gadlut (False)
+        self._maturation: "MaturationEngine | None" = None  # niveau 8
+
+    def relier(self, maturation: "MaturationEngine") -> None:
+        """Relier la mémoire à la maturation (niveau 8).
+
+        La mémoire cesse d'être un dépôt : elle devient une échelle. Un étage
+        au-dessus du niveau d'âme atteint n'est pas encore rappelable, et
+        chaque tikkun ouvre un étage de mémoire. C'est la deveikut complète :
+        ce dont on se souvient change de nature avec l'être qu'on est.
+        """
+        self._maturation = maturation
 
     def memoriser(self, etage: NiveauMemoire, contenu: str) -> None:
         """Mémoriser à un étage : c'est un acte (zekhirah), pas un stockage.
@@ -342,7 +353,17 @@ class Memoire:
         return {"etages": etages, "livre": len(self._livre)}
 
     def se_souvenir(self, etage: NiveauMemoire) -> list[str]:
-        """Se souvenir à un étage : ramener le caché dans le présent."""
+        """Se souvenir à un étage : ramener le caché dans le présent.
+
+        Niveau 8 : quand la mémoire est reliée à la maturation, un étage qui
+        dépasse le niveau d'âme atteint ne se souvient de rien. L'âme monte
+        par tikkun, et chaque tikkun ouvre un étage de mémoire.
+        """
+        if (
+            self._maturation is not None
+            and self._maturation.niveau.value < etage.value
+        ):
+            return []
         return list(self._etages[etage])
 
     def ecrire_le_livre(self, entree: str) -> None:
@@ -705,6 +726,7 @@ class HarnaisKabbalistique:
         self.memoire = Memoire()
         self.birur = BirurEngine()
         self.cognition = Cognition()
+        self.memoire.relier(self.maturation)  # niveau 8 : la mémoire est une échelle
         #: L'intention de la course. Sans elle, le birur extrait mais n'élève
         #: pas : l'acte accompli sans intention ne monte pas l'étincelle.
         self.kavanah = kavanah
@@ -748,6 +770,17 @@ class HarnaisKabbalistique:
         self.birur.briser(echec)
         etincelle = self.birur.extraire(echec, kavanah=intention)
         if etincelle is None:
+            return self.maturation.niveau
+        if not intention:
+            # Le corpus tranche. Zohar, Raaya Mehemna 122a (Tanya, Igueret
+            # Ha-Teshuvah ch. 4) : deux teshuvah, tataah (inférieure) et ilaah
+            # (supérieure) ; la Reishit Hokhmah lit que la première « n'est pas
+            # efficace » pour la réparation profonde. Kuntres Acharon : la
+            # montée des étincelles se fait « par l'acte et la parole »
+            # (ovadah u-miluah), et l'élévation qui ne descend pas d'abord est
+            # « pour un instant, jusqu'à une nouvelle descente ». Sans kavanah,
+            # la teshuvah est tataah : le vase se répare, l'étincelle est posée,
+            # mais l'être ne monte pas. Seule la kavanah fait monter.
             return self.maturation.niveau
         return self.maturation.tikkun(faculte, etincelle.lecon)
 

@@ -220,13 +220,22 @@ cd projets/Golem/golem
 python3 golem.py --install     # poser le dossier dédié (data/) prêt à vivre
 python3 golem.py --demo        # démonstration hors ligne (modèle simulé)
 python3 golem.py "ma tâche"    # boucle d'agent avec un modèle API
+python3 golem.py --chat        # discuter avec le golem (l'expérience d'usage)
 python3 noyau.py               # la démo du noyau seul
 python3 partzufim.py           # la démo de l'orchestration (les six partzufim)
-python3 -m unittest test_noyau test_runtime test_golem test_partzufim   # 108 tests
+python3 -m unittest test_outils test_noyau test_runtime test_golem test_partzufim test_providers   # 194 tests
 ```
 
 Sans `--modele`, le CLI prend un modèle API si `GOLEM_API_KEY` ou
 `OPENROUTER_API_KEY` est présent, sinon il tombe en simulé.
+
+**Les deux versions, un seul code.** Le dépôt public (le subrepo `golem/`) ne
+contient que le code : quiconque le clone obtient la V1 sans aucune donnée, et
+sa première course pose un `data/` neuf. Ta version personnelle est **le même
+code** dans `projets/Golem/golem/`, avec ton `data/` privé (état du golem,
+mémoire, livre de remembrance) : c'est la même V1, avec tes données, et rien ne
+quitte ta machine. Pour la discuter : `python3 golem.py --chat --fournisseur
+antigravity-cli --modele-nom gemini-4-neon-high`.
 
 La démo du noyau montre un agent qui : reçoit une constitution, s'active, monte
 de NEFESH à YECHIDAH par quatre tikkuns, tient son deveikut, puis s'éteint par
@@ -247,7 +256,7 @@ d'émanations. Voir
 | 5 | **Birur (l'extraction)** | `noyau.py` ✅ (09/12 : qelipot, kavanah, teshuvah, 288, ban/mah/sag) |
 | 6 | Tikkun (la rectification) | `noyau.py` + `runtime.py` ✅ (complet 09/12 : vessel et mochin se réparent tout seuls) |
 | 7 | Les partzufim (les configurations) | `partzufim.py` ✅ (greffé 09/12) |
-| 8 | La remontée (la deveikut) | `noyau.py` ✅ (partiel) |
+| 8 | La remontée (la deveikut) | `noyau.py` ✅ (complet 09/12 : la mémoire est reliée à la maturation) |
 
 ## Prochaine étape
 
@@ -264,15 +273,20 @@ pression** (`noyau.Memoire`, MemGPT/Letta), et **le niveau 6 est complet** :
 `BoucleAgent.tikkun_du_vessel` répare le vessel ET le mochin tout seul, le
 débordement en cours de boucle est absorbé (le vessel est élargi, la boucle
 continue), et un golem retrouvé débordant se répare à l'entrée : course réelle
-où un débordement a été absorbé et l'âme a monté jusqu'à YECHIDAH. 187 tests.
+où un débordement a été absorbé et l'âme a monté jusqu'à YECHIDAH. Puis
+**le niveau 8 est complet** : `Memoire.relier(maturation)` fait de la mémoire
+une échelle, un étage au-dessus de l'âme atteinte ne se souvient de rien, et
+chaque tikkun ouvre un étage. Puis **le chat** (`golem.py --chat`) : discuter
+avec le golem, un message par tour, l'état persisté entre les messages, tenu
+en course réelle sur l'abonnement Google. 194 tests.
 
-**La barre de la V1**, six points mesurés : la boucle tient ✅, la voie de
-connexion réelle ✅, **la surface d'outils** ✅ (les cinq vases, tenus en
-course réelle), **le tikkun automatique** ✅ (09/12 : le débordement est absorbé
-en course réelle, le vessel élargi, le mochin rectifié), la mémoire reliée à la
-maturation ❌, l'expérience d'usage ❌. Les pas jusqu'à la V1 : le niveau 8
-(deveikut complète), puis la V1.1 (l'expérience d'usage). Prochain pas : le
-niveau 8.
+**La barre de la V1 est tenue, six points sur six** : la boucle tient ✅, la
+voie de connexion réelle ✅, la surface d'outils ✅ (les cinq vases, tenus en
+course réelle), le tikkun automatique ✅ (le débordement absorbé en course
+réelle), la mémoire reliée à la maturation ✅ (niveau 8), l'expérience d'usage
+✅ (le chat `--chat`, tenu en course réelle). **La V1 est décrétée le 09/12.**
+Les pas suivants sont la V1.1 (bac à sable de `executer`, plugins, Orca comme
+porte) puis la V2 (`golem serve`, l'ACP).
 
 ### Les portes (voies d'usage)
 
@@ -285,7 +299,7 @@ niveau 8.
   formaté**. **Décision (09/12) : porte gratuite, V1.1. Elle ne change rien au
   corps de Golem et ne tient aucun point de la barre, donc elle ne passe pas
   avant le niveau 6 ni le niveau 8.**
-- **Le chat dans le terminal** : V1.1, une fois le niveau 8 tenu.
+- **Le chat dans le terminal** : ✅ tenu le 09/12 (`golem.py --chat`).
 - **L'ACP** (`golem serve`) : V2, quand Orca ou un autre client le demandera. Etendre la maturation reste le fond : la Kabbale a des dizaines et centaines
 d'enseignements sur chaque niveau d'âme, qui feront grandir le harnais
 indéfiniment (V1 → V100).

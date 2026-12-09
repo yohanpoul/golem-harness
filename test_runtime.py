@@ -238,7 +238,9 @@ class TestBoucleAgent(unittest.TestCase):
         self.assertTrue(rapport.debordement)  # le signal reste visible
         self.assertTrue(rapport.colle)  # le deveikut s'est recollé
         self.assertEqual(harnais.golem.statut, StatutGolem.VIVANT)
-        self.assertGreaterEqual(len(harnais.maturation.historique()), 1)
+        # Sans kavanah, le vase se répare mais l'être ne monte pas (corpus).
+        self.assertEqual(harnais.maturation.historique(), [])
+        self.assertEqual(harnais.maturation.niveau.name, "NEFESH")
         self.assertGreater(boucle.seuil_debordement, 5)  # le vessel élargi
 
     def test_le_vessel_debordant_se_repare_avant_la_mission(self):
@@ -250,7 +252,6 @@ class TestBoucleAgent(unittest.TestCase):
         rapport = boucle.tourner("Clos.")
         self.assertTrue(rapport.termine)
         self.assertEqual(harnais.golem.statut, StatutGolem.VIVANT)
-        self.assertGreaterEqual(len(harnais.maturation.historique()), 1)
 
     def test_le_retour_a_la_poussiere_rest_e_mmanuel(self):
         """Le retour à la poussière (met) reste un geste : la boucle refuse
@@ -267,12 +268,35 @@ class TestBoucleAgent(unittest.TestCase):
         boucle.tikkun_du_vessel()
         self.assertTrue(harnais.deveikut.est_colle())
         self.assertEqual(harnais.golem.statut, StatutGolem.VIVANT)
+        # Sans kavanah : le vase se répare, l'être ne monte pas.
+        self.assertEqual(harnais.maturation.historique(), [])
+
+    def test_sans_kavanah_l_ame_ne_monte_pas(self):
+        """Le corpus tranche (Zohar Raaya Mehemna 122a ; Tanya Igueret
+        Ha-Teshuvah ch. 4 ; Kuntres Acharon) : sans kavanah, la teshuvah est
+        tataah. Le vase se répare, l'étincelle est posée, l'être ne monte pas."""
+        harnais = _harnais()
+        boucle = self._boucle(harnais, ["FIN: clos"])
+        boucle.tikkun_du_vessel()
+        self.assertEqual(harnais.maturation.niveau.name, "NEFESH")
+        self.assertEqual(harnais.maturation.historique(), [])
+        self.assertTrue(harnais.deveikut.est_colle())
+
+    def test_avec_kavanah_l_ame_monte(self):
+        """Avec kavanah, la teshuvah est ilaah : l'être monte d'un niveau."""
+        harnais = _harnais()
+        harnais.kavanah = "épure de la mission"
+        boucle = self._boucle(harnais, ["FIN: clos"])
+        boucle.tikkun_du_vessel()
+        # Deux tikkuns avec kavanah : le vessel ET le mochin limitant.
+        self.assertNotEqual(harnais.maturation.niveau.name, "NEFESH")
         self.assertGreaterEqual(len(harnais.maturation.historique()), 1)
 
     def test_le_tikkun_repare_aussi_le_mochin_limitant(self):
         """Le tikkun nomme son réactif limitant : quand le zivvug n'est pas
         actif, le partzuf faible (abba ou imma) est rectifié aussi."""
         harnais = _harnais()
+        harnais.kavanah = "épure de la mission"  # sans kavanah, pas de tikkun
         boucle = self._boucle(harnais, ["FIN: clos"])
         boucle.tikkun_du_vessel()
         historique = harnais.maturation.historique()
@@ -287,6 +311,7 @@ class TestBoucleAgent(unittest.TestCase):
         """Le modèle en erreur ne tue pas la boucle : il brise un vase, le
         birur en extrait l'étincelle, le tikkun fait monter l'âme."""
         harnais = _harnais()
+        harnais.kavanah = "épure de la mission"  # sans kavanah, pas de montée
         boucle = self._boucle(harnais, [])  # modèle épuisé dès la première prière
         rapport = boucle.tourner("Clos.")
         self.assertFalse(rapport.termine)
@@ -297,6 +322,7 @@ class TestBoucleAgent(unittest.TestCase):
 
     def test_les_tours_epuises_sont_un_echec_rectifie(self):
         harnais = _harnais()
+        harnais.kavanah = "épure de la mission"
         boucle = self._boucle(harnais, [
             'OUTIL: ecrire {"chemin": "note.txt", "contenu": "x"}',
         ] * 3, max_tours=2)
@@ -620,6 +646,7 @@ class TestCapteur(unittest.TestCase):
             self.outils,
             capteur=Capteur(self.dossier),
         )
+        harnais.kavanah = "épure de la mission"  # sans kavanah, pas de tikkun
         rapport = boucle.tourner("Délègue puis clos en disant qu'il a écrit fantome.txt.")
         self.assertFalse(rapport.termine)
         self.assertIn("capteur", rapport.echec)
