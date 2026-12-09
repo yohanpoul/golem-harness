@@ -213,11 +213,23 @@ existante n'est écrasée. C'est le motif d'Hermès Agent (`hermes setup` pose
 `~/.hermes/` avec memories/, skills/, sessions/) et de Claude Code, appliqué à
 la structure de la Seder Hishtalsh'lut.
 
-## Comment faire tourner
+## Comment l'installer et le faire tourner
+
+**Une seule commande pour installer**, comme celle d'Hermès Agent :
 
 ```bash
-cd projets/Golem-public
-python3 golem.py --install     # poser le dossier dédié (data/) prêt à vivre
+bash install.sh [dossier]      # défaut : ~/Golem ; pose le code et data/, puis affiche la commande de discussion
+```
+
+Une fois le dépôt public, la même installation tient en une ligne :
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/<dépôt>/main/install.sh | bash
+```
+
+Ensuite, dans ton installation :
+
+```bash
 python3 golem.py --update      # mettre à jour le code, garder les données à 100 %
 python3 golem.py --demo        # démonstration hors ligne (modèle simulé)
 python3 golem.py "ma tâche"    # boucle d'agent avec un modèle API

@@ -51,6 +51,7 @@ un dossier distinct de ce que le public clone.
 ## Les commandes
 
 ```bash
+bash install.sh [dossier]           # l'installation en une commande (défaut : ~/Golem)
 cd projets/Golem-public
 python3 golem.py --install          # poser un dossier dédié, prêt à vivre
 python3 golem.py --update           # mettre à jour le code, garder les données à 100 %
