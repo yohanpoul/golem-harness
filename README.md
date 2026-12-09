@@ -218,6 +218,7 @@ la structure de la Seder Hishtalsh'lut.
 ```bash
 cd projets/Golem/golem
 python3 golem.py --install     # poser le dossier dédié (data/) prêt à vivre
+python3 golem.py --update      # mettre à jour le code, garder les données à 100 %
 python3 golem.py --demo        # démonstration hors ligne (modèle simulé)
 python3 golem.py "ma tâche"    # boucle d'agent avec un modèle API
 python3 golem.py --chat        # discuter avec le golem (l'expérience d'usage)
@@ -241,10 +242,12 @@ antigravity-cli --modele-nom gemini-4-neon-high`.
 
 Trois décisions stratégiques, prises le 09/12 avec alice :
 
-1. **Où le mettre : dans le coffre, comme un subrepo.** Le code vit dans
-   `projets/Golem/golem/`, versionné et public ; ton `data/` y vit à côté,
-   privé (jamais commité). Pas ailleurs : le coffre est ta maison, le golem y a
-   sa chambre, pas son propre monde.
+1. **Où le mettre : dans le coffre, comme un subrepo, dans un projet à part
+   entière.** Le code vit dans `projets/Golem/golem/`, versionné et public ;
+   ton `data/` y vit à côté, privé (jamais commité) ; le projet documentaire
+   (contrat, notes de recherche) est `projets/Golem/AGENTS.md` et
+   `projets/Golem/research/`. Pas ailleurs : le coffre est ta maison, le golem
+   y a sa chambre, pas son propre monde.
 2. **Lui donner ton coffre : oui, en lecture.** `--coffre` (ou la détection
    automatique : le coffre se reconnaît à `brain/memoire/` et `AGENTS.md`) fait
    du coffre **ta source** : `lire` et `chercher` l'interrogent, `ecrire` n'y
