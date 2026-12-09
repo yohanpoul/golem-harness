@@ -27,7 +27,10 @@ copier_code () {
   mkdir -p "$DOSSIER"
   for fichier in "$ICI"/*.py "$ICI"/README.md "$ICI"/avancement.html \
                   "$ICI"/install.sh "$ICI"/AGENTS.md; do
-    [ -e "$fichier" ] && cp "$fichier" "$DOSSIER/"
+    [ -e "$fichier" ] || continue
+    dest="$DOSSIER/$(basename "$fichier")"
+    [ "$fichier" = "$dest" ] && continue   # déjà la même fichier : ne pas se copier
+    cp "$fichier" "$dest"
   done
 }
 
