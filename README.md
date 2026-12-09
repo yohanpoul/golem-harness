@@ -85,6 +85,25 @@ tikkun et fait monter l'âme. L'état du golem (statut, ame, tikkuns, mémoire,
 livre, adhérence) est sauvegardé entre les courses : il monte d'une session à
 l'autre.
 
+## Le dépôt public et tes données (compartimentation)
+
+Golem suit la règle de tous les harnais étudiés (Hermès Agent compris) :
+
+- **Le dépôt, c'est le code** : la version publique installable. Le subrepo ne
+  contient que le harnais (`noyau.py`, `runtime.py`, `golem.py`, les tests, ce
+  README). Quiconque le clone installe le harnais complet, avec tout le système
+  de mémoire et toutes les facultés dès l'installation.
+- **`data/`, ce sont tes données** : l'état du golem (`etat.json`), sa mémoire,
+  ses conversations, les sorties de ses tâches. Ce dossier est privé et jamais
+  commité (voir `.gitignore`). C'est « cette version-là de toi » : elle ne
+  quitte pas ta machine.
+
+Donc, une fois Golem installé sur ton ordinateur, **rien ne sort** : tout reste
+en local. Seule la requête au modèle (Claude, OpenRouter…) traverse le réseau,
+aller-retour. Et dès la première utilisation, le harnais « commence à vivre avec
+les données » : il stocke ton état, ton ame, tes tikkuns, ton livre de
+remembrance, dans ton espace privé.
+
 ## Comment faire tourner
 
 ```bash
@@ -124,7 +143,8 @@ d'émanations. Voir
 Le plumbing est construit (09/12). Prochain pas : greffer l'orchestration (les
 partzufim, depuis Etz Chaim AI) en version minimale, puis écrire la vraie
 évaluation sur une tâche réelle contre Hermès Agent, puis relier la mémoire à
-la maturation. Trancher aussi si Golem devient un subrepo Git propre ou reste
-dans le coffre. Etendre la maturation reste le fond : la Kabbale a des
+la maturation. Golem est désormais un subrepo Git propre (code seul, `data/`
+privé) : quand la V1 sera prête à être essayé, on l'ouvrira dans son dossier
+spécifique. Etendre la maturation reste le fond : la Kabbale a des
 dizaines et centaines d'enseignements sur chaque niveau d'âme, qui feront
 grandir le harnais indéfiniment (V1 → V100).
