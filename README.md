@@ -216,7 +216,7 @@ la structure de la Seder Hishtalsh'lut.
 ## Comment faire tourner
 
 ```bash
-cd projets/Golem/golem
+cd projets/Golem-public
 python3 golem.py --install     # poser le dossier dédié (data/) prêt à vivre
 python3 golem.py --update      # mettre à jour le code, garder les données à 100 %
 python3 golem.py --demo        # démonstration hors ligne (modèle simulé)
@@ -233,7 +233,7 @@ Sans `--modele`, le CLI prend un modèle API si `GOLEM_API_KEY` ou
 **Les deux versions, un seul code.** Le dépôt public (le subrepo `golem/`) ne
 contient que le code : quiconque le clone obtient la V1 sans aucune donnée, et
 sa première course pose un `data/` neuf. Ta version personnelle est **le même
-code** dans `projets/Golem/golem/`, avec ton `data/` privé (état du golem,
+code** dans `projets/Golem-public/`, avec ton `data/` privé (état du golem,
 mémoire, livre de remembrance) : c'est la même V1, avec tes données, et rien ne
 quitte ta machine. Pour la discuter : `python3 golem.py --chat --fournisseur
 antigravity-cli --modele-nom gemini-4-neon-high`.
@@ -243,7 +243,7 @@ antigravity-cli --modele-nom gemini-4-neon-high`.
 Trois décisions stratégiques, prises le 09/12 avec alice :
 
 1. **Où le mettre : dans le coffre, comme un subrepo, dans un projet à part
-   entière.** Le code vit dans `projets/Golem/golem/`, versionné et public ;
+   entière.** Le code vit dans `projets/Golem-public/`, versionné et public ;
    ton `data/` y vit à côté, privé (jamais commité) ; le projet documentaire
    (contrat, notes de recherche) est `projets/Golem/AGENTS.md` et
    `projets/Golem/research/`. Pas ailleurs : le coffre est ta maison, le golem
