@@ -186,7 +186,8 @@ def construire_modele(args: argparse.Namespace):
             "aucune clé API : fournir --cle, ou GOLEM_API_KEY / OPENROUTER_API_KEY, "
             "ou lancer avec --modele simule"
         )
-    return ModeleAPI(base_url=base, model=modele_nom, api_key=cle)
+    return ModeleAPI(base_url=base, model=modele_nom, api_key=cle,
+                     max_tokens=args.max_tokens)
 
 
 def _afficher_rapport(rapport, titre: str = "rapport") -> None:
@@ -262,6 +263,11 @@ def principal(argv: list[str] | None = None) -> int:
                         help="URL de base d'une API compatible OpenAI")
     parser.add_argument("--cle", default=None,
                         help="la clé API (défaut : GOLEM_API_KEY, puis OPENROUTER_API_KEY)")
+    parser.add_argument("--max-tokens", type=int, default=8000,
+                        help="borne de tokens de sortie (défaut : 8000). Les API "
+                             "qui facturent à la réservation (OpenRouter) refusent "
+                             "sans borne : le défaut du modèle, 65 536, dépasse "
+                             "le solde et renvoie un HTTP 402.")
     parser.add_argument("--etat", default=None,
                         help=f"chemin de l'état persisté (défaut : {ETAT_DEFAUT})")
     parser.add_argument("--max-tours", type=int, default=12,

@@ -101,11 +101,16 @@ class ModeleAPI:
         model: str = "",
         api_key: str = "",
         transport: Optional[Transport] = None,
+        max_tokens: Optional[int] = None,
     ):
         self.base_url = base_url
         self.model = model
         self.api_key = api_key
         self._transport: Transport = transport or _transport_http
+        # Borne de tokens de sortie. Les API qui facturent à la réservation
+        # (OpenRouter) refusent sinon : elles réservent `max_tokens × prix`
+        # sur le solde, et la défaut du modèle (65 536) dépasse le crédit.
+        self.max_tokens = max_tokens
 
     def _en_tetes(self) -> dict:
         tetes = {"Content-Type": "application/json"}
@@ -116,7 +121,9 @@ class ModeleAPI:
     def prier(self, messages: list[dict]) -> str:
         if not self.model:
             raise ModeleError("aucun modèle nommé : --modele-nom ou GOLEM_MODELE")
-        corps = {"model": self.model, "messages": messages}
+        corps: dict = {"model": self.model, "messages": messages}
+        if self.max_tokens is not None:
+            corps["max_tokens"] = self.max_tokens
         url = self.base_url.rstrip("/") + "/chat/completions"
         reponse = self._transport(url, self._en_tetes(), corps)
         try:

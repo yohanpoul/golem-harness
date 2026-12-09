@@ -90,6 +90,25 @@ class TestModeleAPI(unittest.TestCase):
         self.assertEqual(captures["en_tetes"]["Authorization"], "Bearer cle-test")
         self.assertEqual(captures["corps"]["model"], "modele-test")
 
+    def test_la_borne_de_tokens_voyage_dans_le_corps(self):
+        """OpenRouter réserve `max_tokens × prix` sur le solde : sans borne,
+        il prend le défaut du modèle (65 536) et renvoie un HTTP 402."""
+        captures: dict = {}
+
+        def transport(url, en_tetes, corps):
+            captures["corps"] = corps
+            return {"choices": [{"message": {"content": "prêt"}}]}
+
+        borne = ModeleAPI(base_url="https://exemple.test/v1", model="m",
+                          api_key="x", transport=transport, max_tokens=3000)
+        borne.prier([{"role": "user", "content": "prie"}])
+        self.assertEqual(captures["corps"]["max_tokens"], 3000)
+
+        sans = ModeleAPI(base_url="https://exemple.test/v1", model="m",
+                         api_key="x", transport=transport)
+        sans.prier([{"role": "user", "content": "prie"}])
+        self.assertNotIn("max_tokens", captures["corps"])
+
     def test_sans_modele_nomme_leve(self):
         m = ModeleAPI(model="", api_key="x", transport=lambda u, h, c: {})
         with self.assertRaises(ModeleError):
