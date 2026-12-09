@@ -6,6 +6,7 @@ Golem : le point d'entrée CLI du harnais kabbalistique.
 C'est le geste qui fait de Golem un harnais installable plutôt qu'une
 bibliothèque (Option A, 09/12/2026) : on l'installe, on le lance, il tourne.
 
+    python3 golem.py --install     # poser le dossier dédié (data/) prêt à vivre
     python3 golem.py --demo        # démonstration hors ligne (modèle simulé)
     python3 golem.py "ma tâche"    # boucle d'agent avec un modèle API
     python3 golem.py --version     # V1
@@ -27,6 +28,7 @@ modèle (Claude, OpenRouter…) traverse le réseau, aller-retour.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import tempfile
@@ -58,6 +60,92 @@ DEMO_REPONSES = [
     'le golem vit."}',
     "FIN: le fichier prague.txt est écrit ; la démonstration est terminée.",
 ]
+
+
+# La constitution par défaut, semée à l'installation : le Nom sur le front du
+# golem (portée, permissions, durée, propriétaire). C'est la configuration, un
+# objet de première classe, comme chez aucun harnais connu.
+CONSTITUTION_PAR_DEFAUT = {
+    "portee": "exécuter la tâche demandée dans la limite de la portée",
+    "permissions": ["lire", "ecrire"],
+    "duree": None,
+    "proprietaire": "alice",
+}
+
+# L'index de la mémoire à cinq étages : le dossier dédié memoire/ et son mode
+# d'emploi. La mémoire est un acte (zekhirah), pas un stockage ; les cinq
+# étages suivent les cinq niveaux d'âme (Zohar ; Moshe Miller, « Neshamah »).
+INDEX_MEMOIRE = """# La mémoire à cinq étages
+
+> Index du dossier `memoire/`. La mémoire est un acte (`zekhirah`) : ramener le
+> caché dans le présent, pas un stockage. Les cinq étages suivent les cinq
+> niveaux d'âme.
+
+| Étage | Mémoire de | Monde |
+|---|---|---|
+| `nefesh` | le corps : les faits, la force vitale | Assiyah |
+| `ruach` | le caractère : les émotions | Yetzirah |
+| `neshamah` | l'intelligence : la compréhension | Beri'ah |
+| `chayah` | le vivant : la nullification | Atzilout |
+| `yechidah` | l'unique : l'essence | Adam Kadmon |
+"""
+
+# Le livre de remembrance (sefer zekhirah) : écrit devant la source, fonction de
+# discernement. Le golem y consigne ce qui mérite de survivre aux sessions.
+LIVRE_ENTETE = """# Le livre de remembrance
+
+> `sefer zekhirah` : écrit devant la source, fonction de discernement. Le
+> golem y consigne ce qui mérite de survivre d'une session à l'autre.
+"""
+
+
+def installer(dossier: Path = DATA, inscription: Inscription | None = None) -> Path:
+    """Le geste d'installation : poser le dossier dédié du golem.
+
+    C'est le plug and play : le client installe Golem, et l'installation pose
+    `data/` avec toute la configuration par défaut, dictée par le système
+    kabbalistique :
+
+    - `constitution.json` — le Nom sur le front (portée, permissions, durée,
+      propriétaire) ;
+    - `memoire/MEMORY.md` — la mémoire à cinq étages, son dossier et son index ;
+    - `livre.md` — le livre de remembrance (sefer zekhirah).
+
+    Idempotent : aucune donnée existante n'est écrasée. Le dépôt public ne
+    contient que le code ; ce dossier-ci est privé (jamais commité).
+    """
+    dossier.mkdir(parents=True, exist_ok=True)
+
+    # 1. Le Nom sur le front : la constitution (portée, permissions, durée,
+    #    propriétaire). Objet de première classe.
+    constitution = dossier / "constitution.json"
+    if not constitution.exists():
+        donnees = dict(CONSTITUTION_PAR_DEFAUT)
+        if inscription is not None:
+            donnees = {
+                "portee": inscription.portee,
+                "permissions": list(inscription.permissions),
+                "duree": inscription.duree,
+                "proprietaire": inscription.proprietaire,
+            }
+        constitution.write_text(
+            json.dumps(donnees, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    # 2. La mémoire à cinq étages : son dossier dédié et son index.
+    memoire = dossier / "memoire"
+    memoire.mkdir(exist_ok=True)
+    index = memoire / "MEMORY.md"
+    if not index.exists():
+        index.write_text(INDEX_MEMOIRE, encoding="utf-8")
+
+    # 3. Le livre de remembrance (sefer zekhirah).
+    livre = dossier / "livre.md"
+    if not livre.exists():
+        livre.write_text(LIVRE_ENTETE, encoding="utf-8")
+
+    return dossier
 
 
 def constitution_par_defaut(args: argparse.Namespace) -> Inscription:
@@ -156,6 +244,9 @@ def principal(argv: list[str] | None = None) -> int:
     parser.add_argument("tache", nargs="?", help="la tâche à confier au golem")
     parser.add_argument("--demo", action="store_true",
                         help="démonstration hors ligne avec un modèle simulé")
+    parser.add_argument("--install", action="store_true",
+                        help="poser le dossier dédié (data/) avec toute la "
+                             "configuration par défaut, prêt à vivre")
     parser.add_argument("--version", action="store_true", help="afficher la version")
     parser.add_argument("--modele", choices=["api", "simule"], default=None,
                         help="forcera api ou simule (défaut : api si une clé existe)")
@@ -184,6 +275,14 @@ def principal(argv: list[str] | None = None) -> int:
     if args.demo:
         return demo()
 
+    if args.install:
+        dossier = installer(DATA, constitution_par_defaut(args))
+        print(f"[installation] dossier dédié posé : {dossier}")
+        for chemin in sorted(dossier.rglob("*")):
+            if chemin.is_file():
+                print(f"  · {chemin.relative_to(dossier)}")
+        return 0
+
     if not args.tache:
         parser.error("il faut une tâche : golem.py \"ma tâche\" (ou --demo)")
 
@@ -211,7 +310,8 @@ def principal(argv: list[str] | None = None) -> int:
     # L'espace de travail du golem, c'est son espace de données privé : tout ce
     # qu'il écrit pendant la tâche reste en local (jamais commité, jamais sur
     # Internet). Un chemin absolu passe quand même vers le projet de l'utilisateur.
-    DATA.mkdir(parents=True, exist_ok=True)
+    # La première course pose au passage tout le dossier dédié (plug and play).
+    installer(DATA, constitution_par_defaut(args))
     try:
         boucle = BoucleAgent(
             harnais,

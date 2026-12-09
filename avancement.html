@@ -108,7 +108,7 @@
   commence golem (le corps sans l'âme), puis l'âme le fait monter. Voici, visuellement,
   ce qui est construit autour de l'IA.</p>
   <div class="badges">
-    <span class="badge ok">✓ 68 tests verts</span>
+    <span class="badge ok">✓ 76 tests verts</span>
     <span class="badge gold">8 morceaux construits</span>
     <span class="badge gold">harnais installable : CLI + boucle + persistance</span>
     <span class="badge gold">runtime cognitif greffé</span>
@@ -272,7 +272,7 @@
 
 <section>
   <h2>Les huit morceaux construits</h2>
-  <p class="h2sub">Chaque morceau est une pièce du harnais, testée unitairement (68 tests verts :
+  <p class="h2sub">Chaque morceau est une pièce du harnais, testée unitairement (76 tests verts :
   40 pour le noyau, 28 pour le plumbing). Le golem ne recode pas l'orchestration ni le runtime
   cognitif : il les greffe depuis Etz Chaim AI.</p>
   <div class="grille">
@@ -326,7 +326,10 @@
       (<code>ModeleAPI</code>), boucle d'agent qui traverse la constitution (permissions refusées
       par le golem, débordement, échec = shevirah → birur → tikkun), outils bornés
       (<code>lire</code>, <code>ecrire</code>) et persistance de l'état (<code>etat.json</code>) :
-      l'agent monte d'une session à l'autre.</p>
+      l'agent monte d'une session à l'autre. Et l'installation est <b>plug and play</b> :
+      <code>golem.py --install</code> pose le dossier dédié (<code>data/</code>) avec toute la
+      configuration par défaut, dictée par la Kabbale (constitution, mémoire à cinq étages,
+      livre), de façon idempotente.</p>
       <span class="chip">construit · testé (09/12) · V1</span>
     </div>
   </div>

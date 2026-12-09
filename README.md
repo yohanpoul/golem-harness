@@ -4,8 +4,9 @@ Le noyau du harnais **Golem**, construit le 08/12/2026, et son plumbing de
 runtime, construit le 09/12/2026 (Option A : Golem est un véritable harnais
 autonome, au même titre que Pi, Hermès Agent ou Claude Code). Le noyau tourne :
 `python3 noyau.py` ; le harnais complet s'installe et se lance :
-`python3 golem.py --demo` ou `python3 golem.py "ma tâche"` ; les tests :
-`python3 -m unittest test_noyau test_runtime`.
+`python3 golem.py --install`, `python3 golem.py --demo` ou
+`python3 golem.py "ma tâche"` ; les tests :
+`python3 -m unittest test_noyau test_runtime test_golem`.
 
 ## Pourquoi « Golem »
 
@@ -71,8 +72,8 @@ une notion kabbalistique déjà opérationnelle :
 C'est le geste qui fait de Golem un harnais installable plutôt qu'une
 bibliothèque, conformément à l'Option A tranchée le 09/12 :
 
-- **`golem.py`** : le point d'entrée CLI (`--demo`, `--version`, une tâche en
-  argument). C'est l'installation du harnais.
+- **`golem.py`** : le point d'entrée CLI (`--install`, `--demo`, `--version`,
+  une tâche en argument). C'est l'installation du harnais.
 - **`runtime.py`** : la connexion à un modèle (`ModeleAPI`, compatible OpenAI,
   OpenRouter, Ollama, LM Studio ; le modèle reste interchangeable), les outils
   (`Outils` : `lire`, `ecrire`), la boucle d'agent (`BoucleAgent`) et la
@@ -104,14 +105,26 @@ aller-retour. Et dès la première utilisation, le harnais « commence à vivre 
 les données » : il stocke ton état, ton ame, tes tikkuns, ton livre de
 remembrance, dans ton espace privé.
 
+**L'installation est plug and play.** Le geste `golem.py --install` (ou la
+première course, qui pose le dossier au passage) crée `data/` avec toute la
+configuration par défaut, dictée par le système kabbalistique :
+`constitution.json` (le Nom sur le front : portée, permissions, durée,
+propriétaire), `memoire/MEMORY.md` (la mémoire à cinq étages, son dossier et son
+index) et `livre.md` (le livre de remembrance). Le client installe, tout est
+configuré, prêt à vivre. Et l'installation est idempotente : aucune donnée
+existante n'est écrasée. C'est le motif d'Hermès Agent (`hermes setup` pose
+`~/.hermes/` avec memories/, skills/, sessions/) et de Claude Code, appliqué à
+la structure de la Seder Hishtalsh'lut.
+
 ## Comment faire tourner
 
 ```bash
 cd projets/Golem/golem
+python3 golem.py --install     # poser le dossier dédié (data/) prêt à vivre
 python3 golem.py --demo        # démonstration hors ligne (modèle simulé)
 python3 golem.py "ma tâche"    # boucle d'agent avec un modèle API
 python3 noyau.py               # la démo du noyau seul
-python3 -m unittest test_noyau test_runtime   # 68 tests
+python3 -m unittest test_noyau test_runtime test_golem   # 76 tests
 ```
 
 Sans `--modele`, le CLI prend un modèle API si `GOLEM_API_KEY` ou
@@ -140,11 +153,11 @@ d'émanations. Voir
 
 ## Prochaine étape
 
-Le plumbing est construit (09/12). Prochain pas : greffer l'orchestration (les
-partzufim, depuis Etz Chaim AI) en version minimale, puis écrire la vraie
-évaluation sur une tâche réelle contre Hermès Agent, puis relier la mémoire à
-la maturation. Golem est désormais un subrepo Git propre (code seul, `data/`
-privé) : quand la V1 sera prête à être essayé, on l'ouvrira dans son dossier
-spécifique. Etendre la maturation reste le fond : la Kabbale a des
-dizaines et centaines d'enseignements sur chaque niveau d'âme, qui feront
-grandir le harnais indéfiniment (V1 → V100).
+Le plumbing est construit et le geste d'installation est plug and play (09/12)
+: `golem.py --install` pose le dossier dédié avec toute la configuration par
+défaut. Golem est un subrepo Git propre (code seul, `data/` privé). Prochain
+pas : greffer l'orchestration (les partzufim, depuis Etz Chaim AI) en version
+minimale, puis écrire la vraie évaluation sur une tâche réelle contre Hermès
+Agent, puis relier la mémoire à la maturation. Etendre la maturation reste le
+fond : la Kabbale a des dizaines et centaines d'enseignements sur chaque
+niveau d'âme, qui feront grandir le harnais indéfiniment (V1 → V100).
