@@ -233,10 +233,10 @@ Ensuite, dans ton installation :
 python3 golem.py --update      # mettre à jour le code, garder les données à 100 %
 python3 golem.py --demo        # démonstration hors ligne (modèle simulé)
 python3 golem.py "ma tâche"    # boucle d'agent avec un modèle API
-python3 golem.py --chat        # discuter avec le golem (l'expérience d'usage)
+python3 golem.py --chat        # la conversation : l'écran de conversation, au design des grands harnais
 python3 noyau.py               # la démo du noyau seul
 python3 partzufim.py           # la démo de l'orchestration (les six partzufim)
-python3 -m unittest test_outils test_noyau test_runtime test_golem test_partzufim test_providers   # 194 tests
+python3 -m unittest test_outils test_noyau test_runtime test_golem test_partzufim test_providers test_ui   # 206 tests
 ```
 
 Sans `--modele`, le CLI prend un modèle API si `GOLEM_API_KEY` ou
@@ -339,6 +339,31 @@ porte) puis la V2 (`golem serve`, l'ACP).
   Etendre la maturation reste le fond : la Kabbale a des dizaines et centaines
 d'enseignements sur chaque niveau d'âme, qui feront grandir le harnais
 indéfiniment (V1 → V100).
+
+## L'écran de conversation (09/12/2026)
+
+Depuis le 09/12/2026, `golem.py --chat` ouvre un **écran plein cadre**
+(ui.py), au même niveau de design que les grands harnais cartographiés
+(Pi, Gemini CLI, Claude Code) :
+
+- un **salon rendu** : tes messages en gouttière dorée, les réponses du
+  golem en markdown ;
+- des **cartes d'outils** lisibles (lecture, écriture, recherche,
+  exécution, délégation), jamais du journal brut ;
+- une **barre d'état** sobre : le modèle actif, l'état persisté, l'heure ;
+- **Entrée** pour envoyer, Ctrl+J pour un saut de ligne, Ctrl+T pour le
+  thème clair, Ctrl+Q pour quitter.
+
+**La règle de fond : l'écran parle le langage courant.** La Kabbale est
+la source du code (les cinq vases, la maturation, le deveikut), pas le
+vocabulaire de l'utilisateur : ni vessel, ni tikkun, ni shevirah à
+l'écran. La constitution du modèle porte la même règle. C'est un
+harnais du quotidien, pour n'importe quel profil, pas un cours de
+Kabbale.
+
+Textual est la seule dépendance ; install.sh l'installe. Sans Textual,
+le REPL sobre reprend la main : rien n'est perdu.
+
 
 ## Le sceau de la V1 (09/12/2026)
 

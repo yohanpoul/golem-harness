@@ -338,6 +338,21 @@ def _discuter(boucle: "BoucleAgent", harnais, chemin_etat: Path) -> int:
     return 0
 
 
+def _ouvrir_conversation(boucle, harnais, chemin_etat: Path, modele_nom: str) -> int:
+    """La conversation, à la hauteur des grands harnais.
+
+    L'écran plein cadre (ui.py) d'abord : salon rendu, cartes
+    d'outils, barre d'état, thèmes. Sans Textual, le REPL sobre
+    reprend la main : rien n'est perdu, personne n'est bloqué.
+    """
+    try:
+        from ui import discuter_tui
+    except ImportError:
+        return _discuter(boucle, harnais, chemin_etat)
+    return discuter_tui(
+        boucle, harnais, chemin_etat, modele_nom)
+
+
 def _afficher_birur(harnais) -> None:
     """Le birur, tel que la Kabbale le compte : ce qui monte, ce qui reste.
 
@@ -617,7 +632,11 @@ def principal(argv: list[str] | None = None) -> int:
             seuil_debordement=args.seuil_debordement,
         )
         if args.chat:
-            return _discuter(boucle, harnais, chemin_etat)
+            return _ouvrir_conversation(
+                boucle, harnais,
+                chemin_etat,
+                getattr(modele, "model", ""),
+            )
         rapport = boucle.tourner(args.tache)
     except ModeleError as exc:
         print(f"[échec] le modèle n'a pas répondu : {exc}")

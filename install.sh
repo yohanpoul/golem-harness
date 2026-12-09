@@ -49,6 +49,13 @@ else
 fi
 
 cd "$DOSSIER"
+
+# L'écran de conversation (ui.py) demande Textual, la seule dépendance du
+# harnais. Sans lui, le REPL sobre reprend la main : rien n'est bloqué.
+echo "[installation] dépendance d'écran : textual"
+python3 -m pip install --quiet --user textual 2>/dev/null \
+  || echo "[installation] textual indisponible ; le REPL sobre prendra le relais"
+
 python3 golem.py --install
 python3 golem.py --version
 echo
