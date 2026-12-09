@@ -23,20 +23,26 @@ DOSSIER="${1:-$DEFAUT}"
 ICI="$(cd "$(dirname "$0")" && pwd)"
 ORIGINE="$(git -C "$ICI" remote get-url origin 2>/dev/null || true)"
 
-if [ -n "$ORIGINE" ]; then
-  if [ -d "$DOSSIER/.git" ]; then
-    echo "[installation] code déjà présent : mise à jour par git pull"
-    git -C "$DOSSIER" pull --ff-only
-  else
-    echo "[installation] clone du dépôt vers $DOSSIER"
-    git clone "$ORIGINE" "$DOSSIER"
-  fi
-else
-  echo "[installation] copie du code vers $DOSSIER (aucun distant configuré)"
+copier_code () {
   mkdir -p "$DOSSIER"
-  for fichier in "$ICI"/*.py "$ICI"/README.md "$ICI"/avancement.html "$ICI"/install.sh; do
+  for fichier in "$ICI"/*.py "$ICI"/README.md "$ICI"/avancement.html \
+                  "$ICI"/install.sh "$ICI"/AGENTS.md; do
     [ -e "$fichier" ] && cp "$fichier" "$DOSSIER/"
   done
+}
+
+if [ -d "$DOSSIER/.git" ]; then
+  echo "[installation] code déjà présent : mise à jour par git pull"
+  git -C "$DOSSIER" pull --ff-only
+elif [ -f "$DOSSIER/golem.py" ]; then
+  echo "[installation] installation personnelle existante : mise à jour du code depuis $ICI"
+  copier_code
+elif [ -n "$ORIGINE" ]; then
+  echo "[installation] clone du dépôt vers $DOSSIER"
+  git clone "$ORIGINE" "$DOSSIER"
+else
+  echo "[installation] copie du code vers $DOSSIER (aucun distant configuré)"
+  copier_code
 fi
 
 cd "$DOSSIER"
