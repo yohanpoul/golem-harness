@@ -18,24 +18,30 @@ de la Kabbale (V1 → V100, étape par étape, on ne saute pas de niveau).
 
 Il n'y a que **deux** versions de Golem, portées par un seul projet.
 
-| Version | Emplacement | Contenu |
+| Version | Emplacement exact | Contenu |
 |---|---|---|
-| **La version publique** | ce dépôt, taggé `v1.0` | le code seul : six sources, six tests, README, avancement, `install.sh`. C'est ce que les clients clone |
-| **Ta version personnelle** | le dossier que `install.sh` installe (défaut : `~/Golem`) | ton clone du code + ton `data/` privé (état, mémoire, livre). Jamais poussé |
+| **Ta version personnelle : le projet Golem** | `~/Documents/mon-cerveau/projets/Golem/` | ton installation cliente (`installation-client/` : un clone du code public + ton `data/` privé), tes notes (`research/`) et ce fichier |
+| **La version publique** | `~/Documents/mon-cerveau/projets/Golem-public/` | le code seul : six sources, six tests, README, avancement ; taggé `v1.0` scellé le 09/12 ; c'est ce qu'on pousse, et ce que les clients clone. Pas encore poussé sur GitHub |
 
-**Pourquoi deux et pas un : la cybersécurité.** Si le dépôt est hacké,
-l'attaquant ne reçoit que du code : tes données ne partent pas. Si ta machine
-est compromise, le dépôt public ne contient rien de toi. Un compartiment, un
-sort : le code public d'un côté, ta vie privée de l'autre.
+**Pourquoi deux projets et pas un : la cybersécurité.** Si le dépôt GitHub est
+hacké, l'attaquant ne reçoit que du code : tes données ne partent pas. Si ta
+machine est compromise, le dépôt public ne contient rien de toi. Un
+compartiment, un sort : le code public d'un côté, ta vie privée de l'autre.
 
-**Ton installation est un clone du code public**, pas une version à part. Un
-clone vierge ne contient que le code ; `--install` pose `data/` à côté ; une
-course réelle le rend opérationnel. C'est exactement le geste d'un client.
+Il n'y a pas de troisième version : les documents du projet (ce fichier,
+`research/`) font partie de ta version personnelle, pas d'une version à part.
 
-**La commande d'installation configure le dossier.** `bash install.sh [dossier]`
-récupère le code, pose `data/constitution.json`, `data/memoire/MEMORY.md`,
-`data/livre.md`, puis affiche la commande de discussion. Elle est idempotente :
-elle ne réécrit jamais ce qui existe déjà. Le clone public, lui, part du code seul et pose son `data/` neuf à sa
+**Ton installation comme client est un clone du code public**, pas une version
+à part : `projets/Golem/installation-client/` en porte un, testé le 09/12
+(clone vierge = 14 fichiers de code, `--install` pose `data/`, course réelle
+opérationnelle sur l'abonnement Google). Un client sur une autre machine fait
+exactement pareil depuis le dépôt public.
+
+**La commande d'installation configure le dossier.** Tapée depuis
+`projets/Golem-public/`, `python3 golem.py --install` pose tout ce qui manque
+au golem pour vivre : `data/constitution.json`, `data/memoire/MEMORY.md`,
+`data/livre.md`. Elle est idempotente : elle ne réécrit jamais ce qui existe
+déjà. Le clone public, lui, part du code seul et pose son `data/` neuf à sa
 première course.
 
 La collision redoutée (des données personnelles qui fuient dans le public) est
@@ -45,7 +51,6 @@ un dossier distinct de ce que le public clone.
 ## Les commandes
 
 ```bash
-bash install.sh [dossier]           # l'installation en une commande (défaut : ~/Golem)
 cd projets/Golem-public
 python3 golem.py --install          # poser un dossier dédié, prêt à vivre
 python3 golem.py --update           # mettre à jour le code, garder les données à 100 %
