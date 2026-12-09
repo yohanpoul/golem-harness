@@ -36,6 +36,7 @@ from pathlib import Path
 
 import providers
 from noyau import NOMBRE_ETINCELLES, HarnaisKabbalistique, Inscription
+from outils import construire_vases
 from runtime import (
     VERSION,
     BoucleAgent,
@@ -45,7 +46,6 @@ from runtime import (
     ModeleCLI,
     ModeleError,
     ModeleSimule,
-    construire_outils_defaut,
     etat_du_harnais,
     restaurer_harnais,
 )
@@ -154,7 +154,10 @@ def installer(dossier: Path = DATA, inscription: Inscription | None = None) -> P
 def constitution_par_defaut(args: argparse.Namespace) -> Inscription:
     return Inscription(
         portee=args.portee or "exécuter la tâche demandée dans la limite de la portée",
-        permissions=["lire", "ecrire"],
+        # Les cinq vases (outils.py) : un par âme. La constitution autorise ce
+        # que les vases contiennent ; sans elle, la boucle refuse les trois
+        # derniers vases au milieu d'une course réelle (mesuré le 09/12/2026).
+        permissions=["lire", "ecrire", "chercher", "executer", "deleguer"],
         duree=args.duree,
         proprietaire=args.proprietaire,
     )
@@ -328,16 +331,17 @@ def demo() -> int:
     harnais = HarnaisKabbalistique(
         Inscription(
             portee="démonstration hors ligne du harnais Golem",
-            permissions=["lire", "ecrire"],
+            permissions=["lire", "ecrire", "chercher", "executer", "deleguer"],
             duree="cette démonstration",
             proprietaire="alice",
         ),
         source="la Torah",
     )
+    simule = ModeleSimule(list(DEMO_REPONSES))
     boucle = BoucleAgent(
         harnais,
-        ModeleSimule(list(DEMO_REPONSES)),
-        construire_outils_defaut(dossier),
+        simule,
+        construire_vases(dossier, lambda: simule),
         journal=print,
     )
     rapport = boucle.tourner(
@@ -436,6 +440,14 @@ def principal(argv: list[str] | None = None) -> int:
         # jamais un repli silencieux vers le simulé qui cacherait la panne.
         args.modele = "api" if args.fournisseur or _secret_present(args) else "simule"
 
+    # Le modèle est monté avant les vases : le vase yechidah (deleguer) a
+    # besoin d'une fabrique de modèle, et un vase nommé est une promesse.
+    try:
+        modele = construire_modele(args)
+    except ModeleError as exc:
+        print(f"[échec] le modèle n'a pas répondu : {exc}")
+        return 1
+
     # La persistance : reprendre l'état du golem s'il existe.
     chemin_etat = Path(args.etat) if args.etat else dossier_course / "etat.json"
     etat = EtatAgent.charger(chemin_etat)
@@ -458,8 +470,8 @@ def principal(argv: list[str] | None = None) -> int:
     try:
         boucle = BoucleAgent(
             harnais,
-            construire_modele(args),
-            construire_outils_defaut(dossier_course),
+            modele,
+            construire_vases(dossier_course, lambda: modele),
             max_tours=args.max_tours,
             journal=print,
         )

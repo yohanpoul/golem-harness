@@ -29,24 +29,6 @@ class TestCinqVases(unittest.TestCase):
     def vases(self, **mots):
         return construire_vases(self.dossier, **mots)
 
-    def test_le_coffre_est_une_source_de_lecture(self):
-        """Le coffre de alice : lu par lire et chercher, jamais écrit par le golem.
-
-        Une source, un être, un corps privé : le golem lit la source du monde,
-        il écrit dans son propre dossier. Pas de deuxième système de mémoire.
-        """
-        with tempfile.TemporaryDirectory() as b:
-            source = Path(b)
-            vases = self.vases(coffre=source)
-            (source / "source.md").write_text("la lumière descend", encoding="utf-8")
-            lu = vases.appeler("lire", {"chemin": "source.md"})
-            self.assertIn("lumière descend", lu)
-            trouve = vases.appeler("chercher", {"motif": "lumière"})
-            self.assertIn("source.md:1", trouve)
-            vases.appeler("ecrire", {"chemin": "note.txt", "contenu": "x"})
-            self.assertTrue((self.dossier / "note.txt").is_file())
-            self.assertFalse((source / "note.txt").is_file())
-
     def test_les_cinq_vases_sont_enregistres_dans_l_ordre_des_ames(self):
         vases = self.vases()
         self.assertEqual(

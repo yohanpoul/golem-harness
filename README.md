@@ -71,6 +71,11 @@ une notion kabbalistique déjà opérationnelle :
 - **Boucle d'apprentissage** → la shevirah/tikkun (la rupture qui génère).
 - **Compression de contexte** → le tzimtzum (le retrait avant la rupture).
 - **Subagents** (delegate_task) → les partzufim (l'orchestration).
+- **Les outils** (`read_file`, `write_file`, `search_files`, `terminal`,
+  `delegate_task`, dans `tools/` du dépôt officiel) → **les cinq vases**, un
+  vase par âme (`outils.py`) : `lire`, `ecrire`, `chercher`, `executer`,
+  `deleguer`. Rien d'inventé : les signatures suivent le dépôt officiel,
+  réduites à ce dont la V1 a besoin.
 
 ## Le plumbing du runtime (09/12/2026)
 
@@ -80,9 +85,10 @@ bibliothèque, conformément à l'Option A tranchée le 09/12 :
 - **`golem.py`** : le point d'entrée CLI (`--install`, `--demo`, `--version`,
   `--fournisseurs`, une tâche en argument). C'est l'installation du harnais.
 - **`runtime.py`** : la connexion à un modèle (`ModeleAPI`, deux protocoles ;
-  le modèle reste interchangeable), les outils (`Outils` : `lire`, `ecrire`),
-  la boucle d'agent (`BoucleAgent`) et la persistance (`EtatAgent`,
-  `etat.json`).
+  le modèle reste interchangeable), le registre des outils (`Outils`), la
+  boucle d'agent (`BoucleAgent`) et la persistance (`EtatAgent`, `etat.json`).
+- **`outils.py`** : **les cinq vases** (`lire`, `ecrire`, `chercher`,
+  `executer`, `deleguer`), un par âme, pipés du dépôt officiel d'Hermès Agent.
 - **`providers.py`** : le registre des fournisseurs, voir la section dessous.
 
 Dans la boucle, chaque tour traverse le noyau : un outil hors permissions est
@@ -244,8 +250,15 @@ Le plumbing est construit et le geste d'installation est plug and play (09/12)
 défaut. Golem est un subrepo Git propre (code seul, `data/` privé). L'orchestration
 (les partzufim) est **greffée** le même jour (`partzufim.py`, 32 tests) **et
 branchée dans la boucle** : le `BoucleAgent` porte le mochin dans la
-constitution et l'orchestration dans son rapport (111 tests au total). Prochain
-pas : écrire la vraie évaluation sur une tâche réelle contre Hermès Agent, puis
-relier la mémoire à la maturation. Etendre la maturation
+constitution et l'orchestration dans son rapport. Le même jour, **les cinq
+vases** (`outils.py`) tiennent en course réelle : chercher, exécuter et
+déléguer marchent sur l'abonnement Google (170 tests).
+
+**La barre de la V1**, six points mesurés : la boucle tient ✅, la voie de
+connexion réelle ✅, **la surface d'outils** ❌ (deux vases contre quarante
+outils chez Hermès), le tikkun automatique ❌, la mémoire reliée à la
+maturation ❌, l'expérience d'usage ❌. Les trois premiers pas jusqu'à la V1 :
+les cinq vases (faits), le niveau 6 (tikkun complet), le niveau 8 (deveikut
+complète). Prochain pas : le niveau 6, puis relier la mémoire à la maturation. Etendre la maturation
 reste le fond : la Kabbale a des dizaines et centaines d'enseignements sur
 chaque niveau d'âme, qui feront grandir le harnais indéfiniment (V1 → V100).

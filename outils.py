@@ -49,68 +49,25 @@ LIMITE_RESULTATS = 40
 TOURS_ENFANT_PAR_DEFAUT = 6
 
 
-def _relatif(fichier: Path, racines: list[Path]) -> str:
-    """Le chemin d'un fichier trouvé, relatif à la racine où il a été vu.
-
-    Sans cette fonction, un fichier lu dans la source s'afficherait avec un
-    chemin relatif à la racine du golem et semblerait introuvable.
-    """
-    for une_racine in racines:
-        try:
-            return str(fichier.relative_to(une_racine))
-        except ValueError:
-            continue
-    return str(fichier)
-
-
 def construire_vases(
     racine: Path | str,
     fabrique_modele=None,
     tours_enfant: int = TOURS_ENFANT_PAR_DEFAUT,
     timeout: int = DELAI_PAR_DEFAUT,
     noms: list[str] | None = None,
-    coffre: Path | str | None = None,
 ) -> Outils:
     """Monte les cinq vases dans `racine`, qui devient la racine de tous les outils.
 
     `fabrique_modele` est appelable sans argument et rend le modèle d'un enfant
     délégué. Sans elle, `deleguer` refuse bruyamment au lieu de mentir : un
     vase nommé est une promesse, jamais un repli silencieux.
-
-    `coffre` est une racine de LECTURE supplémentaire (le coffre de alice,
-    sa source) : `lire` et `chercher` l'interrogent, `ecrire` n'y écrit pas.
-    Le golem lit la source du monde, il écrit dans son propre dossier. Une
-    source, un être, un corps privé : pas de deuxième système de mémoire.
     """
     base = Path(racine).resolve()
-    racines = [base]
-    if coffre is not None:
-        racine_coffre = Path(coffre).resolve()
-        if racine_coffre != base:
-            racines.append(racine_coffre)
     outils = Outils()
-
-    def _resoudre(chemin: str) -> Path:
-        """Résout un chemin dans la racine du golem, puis dans la source."""
-        for une_racine in racines:
-            candidat = (une_racine / chemin).resolve()
-            if candidat.is_file():
-                return candidat
-        return (base / chemin).resolve()
-
-    def _racines_de(chemin: str) -> list[Path]:
-        """Les dossiers à fouiller pour `chercher`."""
-        if chemin:
-            for une_racine in racines:
-                candidat = (une_racine / chemin).resolve()
-                if candidat.is_dir():
-                    return [candidat]
-            return [(base / chemin).resolve()]
-        return list(racines)
 
     # ── Vase 1, nefesh : lire ──────────────────────────────────────
     def lire(chemin: str) -> str:
-        fichier = _resoudre(chemin)
+        fichier = (base / chemin).resolve()
         if not fichier.is_file():
             return f"introuvable : {chemin}"
         contenu = fichier.read_text(encoding="utf-8", errors="replace")
@@ -133,29 +90,28 @@ def construire_vases(
         LIMITE_RESULTATS. Les fichiers cachés et le dossier `.git` sont écartés :
         une recherche qui rend le dépôt entier ne guide personne.
         """
-        dossiers = _racines_de(chemin)
-        if chemin and not any(d.is_dir() for d in dossiers):
+        dossier = (base / chemin).resolve() if chemin else base
+        if not dossier.is_dir():
             return f"introuvable : {chemin}"
         trouve: list[str] = []
-        for dossier in dossiers:
-            for fichier in sorted(dossier.rglob("*")):
-                if not fichier.is_file() or any(p.startswith(".") for p in fichier.parts):
-                    continue
-                try:
-                    lignes = fichier.read_text(encoding="utf-8", errors="replace").splitlines()
-                except OSError:
-                    continue
-                for numero, ligne in enumerate(lignes, start=1):
-                    if motif in ligne:
-                        montre = _relatif(fichier, racines)
-                        trouve.append(f"{montre}:{numero}: {ligne.strip()[:160]}")
-                        if len(trouve) >= LIMITE_RESULTATS:
-                            break
-                if len(trouve) >= LIMITE_RESULTATS:
-                    break
+        for fichier in sorted(dossier.rglob("*")):
+            if not fichier.is_file() or any(p.startswith(".") for p in fichier.parts):
+                continue
+            try:
+                lignes = fichier.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for numero, ligne in enumerate(lignes, start=1):
+                if motif in ligne:
+                    trouve.append(
+                        f"{fichier.relative_to(base)}:{numero}: {ligne.strip()[:160]}"
+                    )
+                    if len(trouve) >= LIMITE_RESULTATS:
+                        break
+            if len(trouve) >= LIMITE_RESULTATS:
+                break
         if not trouve:
             return f"aucune occurrence de « {motif} »"
-
         suffixe = f"\n… ({len(trouve)} lignes, premières seulement)" if len(trouve) >= LIMITE_RESULTATS else ""
         return "\n".join(trouve) + suffixe
 

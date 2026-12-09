@@ -330,13 +330,27 @@
       <p>Le geste qui fait de Golem un harnais installable (Option A) : point d'entrée CLI
       (<code>golem.py</code>), connexion à n'importe quelle IA par API compatible OpenAI
       (<code>ModeleAPI</code>), boucle d'agent qui traverse la constitution (permissions refusées
-      par le golem, débordement, échec = shevirah → birur → tikkun), outils bornés
-      (<code>lire</code>, <code>ecrire</code>) et persistance de l'état (<code>etat.json</code>) :
+      par le golem, débordement, échec = shevirah → birur → tikkun), les cinq vases
+      (<code>lire</code>, <code>ecrire</code>, <code>chercher</code>, <code>executer</code>,
+      <code>deleguer</code>) et persistance de l'état (<code>etat.json</code>) :
       l'agent monte d'une session à l'autre. Et l'installation est <b>plug and play</b> :
       <code>golem.py --install</code> pose le dossier dédié (<code>data/</code>) avec toute la
       configuration par défaut, dictée par la Kabbale (constitution, mémoire à cinq étages,
       livre), de façon idempotente.</p>
       <span class="chip">construit · testé (09/12) · V1</span>
+    </div>
+    <div class="morceau">
+      <h3><span class="ok">✓</span>8 bis. Les cinq vases (la surface d'outils)</h3>
+      <p>Piochés du <b>dépôt officiel</b> d'Hermès Agent
+      (<code>NousResearch/hermes-agent</code>, <code>tools/file_tools.py</code>,
+      <code>tools/terminal_tool.py</code>, <code>tools/delegate_task_tool.py</code>) :
+      <code>lire</code> (nefesh), <code>ecrire</code> (ruach), <code>chercher</code>
+      (neshamah), <code>executer</code> (chayah), <code>deleguer</code> (yechidah).
+      Un vase par âme, parce que la mémoire du harnais a déjà cinq étages : passer un
+      étage sans vase serait un mensonge de configuration. Course réelle prouvée sur
+      l'abonnement Google : le motif trouvé, la commande exécutée, l'enfant délégué
+      qui écrit son fichier. C'est le premier pas de la barre de la V1.</p>
+      <span class="chip">construit · testé (170 tests) · course réelle</span>
     </div>
     <div class="morceau">
       <h3><span class="ok">✓</span>9. L'orchestration (les partzufim)</h3>
