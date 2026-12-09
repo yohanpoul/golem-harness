@@ -115,9 +115,26 @@ google-abonnement — Abonnement Google (Antigravity), rien de payé en plus
 | Fournisseur | `auth` | Ce qu'il faut |
 |---|---|---|
 | `google-abonnement` | `oauth` | rien : le jeton d'`agy`, et un `User-Agent` Antigravity |
+| `antigravity-cli` | `oauth` | rien : le client `agy` porte la route et le jeton |
 | `openrouter` | `api-key` | `OPENROUTER_API_KEY` (facture à l'usage, avec solde) |
 | `google-ai-studio` | `api-key` | `GOOGLE_API_KEY` ou `GEMINI_API_KEY` (clé AI Studio) |
 | `simule` | `simule` | rien, hors ligne (`--demo`) |
+
+**Pourquoi une cinquième voie.** L'API directe de l'abonnement ne sert pas
+Néon : `gemini-4-neon-high` répond **404** par `:generateContent` comme par
+`:streamGenerateContent`, sur les deux hôtes, trois essais. `gemini-3-flash`
+y répond. Mais `agy --model gemini-4-neon-high --print` répond : **le client
+porte la route** (sa propre résolution de modèle, sa route AICode). La voie
+`antigravity-cli` prie donc par un appel au client (`ModeleCLI`), et débloque
+ toute la famille Néon, Carbon et Hydrogen, gratuitement.
+
+```console
+$ python3 golem.py --fournisseur antigravity-cli \
+      --modele-nom gemini-4-neon-high --effort high "Écris…"
+[tour 1] OUTIL: ecrire {"chemin": "prague-neon.txt", …}
+[tour 2] FIN
+terminé en 2 tour(s)
+```
 
 C'est la même distinction qu'Hermès Agent tient dans `PROVIDER_REGISTRY`
 (`hermes_cli/auth.py`) : une `ProviderConfig` avec `auth_type` **oauth** pour

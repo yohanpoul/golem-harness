@@ -40,7 +40,9 @@ from runtime import (
     VERSION,
     BoucleAgent,
     EtatAgent,
+    Modele,
     ModeleAPI,
+    ModeleCLI,
     ModeleError,
     ModeleSimule,
     construire_outils_defaut,
@@ -199,13 +201,14 @@ def construire_modele(args: argparse.Namespace):
                      max_tokens=args.max_tokens)
 
 
-def _modele_du_fournisseur(args: argparse.Namespace) -> ModeleAPI:
+def _modele_du_fournisseur(args: argparse.Namespace) -> Modele:
     """Construit le modèle d'un fournisseur du registre (`providers.py`).
 
     Le secret vient, dans l'ordre : de `--cle`, des variables d'environnement
     déclarées par le fournisseur, puis du fichier de jeton pour un abonnement.
     Rien n'est deviné : un fournisseur sans secret lève une erreur qui dit
-    quoi créer.
+    quoi créer. Un fournisseur dont la route est portée par un client
+    (`commande`) se prie par `ModeleCLI` : le client a son propre jeton.
     """
     try:
         fournisseur = providers.resoudre(args.fournisseur)
@@ -214,6 +217,17 @@ def _modele_du_fournisseur(args: argparse.Namespace) -> ModeleAPI:
             f"fournisseur inconnu : {args.fournisseur!r} ; "
             f"connus : {', '.join(providers.noms())}"
         )
+    if fournisseur.commande:
+        modele_nom = args.modele_nom or os.environ.get("GOLEM_MODELE") or ""
+        if not modele_nom:
+            raise SystemExit(
+                f"{fournisseur.etiquette} : nommer un modèle avec --modele-nom. "
+                "Ceux de l'abonnement se lisent dans `agy models` "
+                "(gemini-4-neon-high, gemini-4-carbon-high, gemini-4-hydrogen-high, "
+                "claude-opus-5-5-high…) ; `gemini-4-neon` seul n'existe pas."
+            )
+        return ModeleCLI(commande=[fournisseur.commande], model=modele_nom,
+                         effort=args.effort)
     secret = args.cle or providers.cle(fournisseur) or providers.jeton(fournisseur)
     if not secret:
         manquant = (
@@ -343,6 +357,10 @@ def principal(argv: list[str] | None = None) -> int:
                         help="URL de base d'une API compatible OpenAI")
     parser.add_argument("--cle", default=None,
                         help="la clé API (défaut : GOLEM_API_KEY, puis OPENROUTER_API_KEY)")
+    parser.add_argument("--effort", default="",
+                        choices=["", "none", "low", "medium", "high", "xhigh", "max"],
+                        help="l'effort de raisonnement demandé au modèle "
+                             "(voyage `agy` seulement)")
     parser.add_argument("--max-tokens", type=int, default=8000,
                         help="borne de tokens de sortie (défaut : 8000). Les API "
                              "qui facturent à la réservation (OpenRouter) refusent "

@@ -59,6 +59,8 @@ class Fournisseur:
         (``/v1internal:generateContent`` avec l'enveloppe ``{model, request}``).
     agent : ``User-Agent`` à envoyer. Google vérifie la licence par cet en-tête :
         sans « Antigravity » dedans, l'abonnement répond 403.
+    commande : le client en ligne de commande qui porte la route (``agy``). Un
+        fournisseur avec ``commande`` se prie par ``ModeleCLI``, pas par HTTP.
     """
 
     id: str
@@ -69,6 +71,7 @@ class Fournisseur:
     jeton: str = ""
     protocole: str = "openai"
     agent: str = ""
+    commande: str = ""
     note: str = ""
 
 
@@ -104,6 +107,17 @@ GOOGLE_AI_STUDIO = Fournisseur(
           "fournisseur ``gemini`` d'Hermès Agent."),
 )
 
+ANTIGRAVITY_CLI = Fournisseur(
+    id="antigravity-cli",
+    etiquette="Abonnement Google par le client `agy` (Néon, Carbon, Hydrogen)",
+    auth="oauth",
+    commande="agy",
+    protocole="cli",
+    note=("Le client porte la route : `gemini-4-neon-high` répond 404 par "
+          "`v1internal:generateContent`, mais `agy --model … --print` répond. "
+          "Le jeton reste celui d'`agy`, hors du harnais."),
+)
+
 SIMULE = Fournisseur(
     id="simule",
     etiquette="Modèle simulé (aucun réseau)",
@@ -111,7 +125,9 @@ SIMULE = Fournisseur(
 )
 
 REGISTRE: Dict[str, Fournisseur] = {
-    p.id: p for p in (ABONNEMENT_GOOGLE, OPENROUTER, GOOGLE_AI_STUDIO, SIMULE)
+    p.id: p for p in (
+        ABONNEMENT_GOOGLE, OPENROUTER, GOOGLE_AI_STUDIO, ANTIGRAVITY_CLI, SIMULE,
+    )
 }
 
 

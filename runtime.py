@@ -31,6 +31,7 @@ fait monter l'être (shevirah → birur → tikkun dans la boucle elle-même).
 from __future__ import annotations
 
 import json
+import subprocess
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -208,6 +209,84 @@ class ModeleSimule:
         if not self._reponses:
             raise ModeleError("le modèle simulé est épuisé")
         return self._reponses.pop(0)
+
+
+# Signature d'un runner : (commande, timeout) -> (code, sortie, erreur).
+Runner = Callable[[list, int], tuple]
+
+
+def _executer(commande: list, timeout: int) -> tuple:
+    """Le runner par défaut : `subprocess.run`, sans dépendance externe."""
+    proc = subprocess.run(commande, capture_output=True, text=True, timeout=timeout)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def _prompt_depuis_messages(messages: list[dict]) -> str:
+    """Concatène les messages en un seul prompt, en nommant chaque rôle.
+
+    Un client en ligne de commande prend un prompt, pas une liste de messages.
+    Le rôle `system` est nommé pour ne pas être pris pour une instruction de
+    l'utilisateur ; les autres passent tels quels.
+    """
+    morceaux: list[str] = []
+    for message in messages:
+        role = str(message.get("role", "user"))
+        contenu = str(message.get("content", ""))
+        morceaux.append(contenu if role == "user" else f"[{role}]\n{contenu}")
+    return "\n\n".join(morceaux)
+
+
+class ModeleCLI:
+    """Un modèle atteint par un client en ligne de commande (`agy`).
+
+    C'est la troisième voie, celle de l'abonnement quand l'API directe ne sert
+    pas le modèle. Mesuré le 09/12/2026 : `gemini-4-neon-high` répond **404**
+    par `v1internal:generateContent` comme par `:streamGenerateContent`, sur les
+    deux hôtes, alors que `agy --model gemini-4-neon-high --print` répond. Le
+    client porte la route (il a sa propre résolution de modèle et sa route
+    AICode) ; le harnais la remplace par un appel, même contrat `prier`.
+
+    Le modèle reste interchangeable : `ModeleAPI` et `ModeleSimule` honorent le
+    même `Modele.prier`, et la boucle ne sait pas lequel elle prie.
+    """
+
+    def __init__(
+        self,
+        commande: list,
+        model: str = "",
+        effort: str = "",
+        timeout: int = 300,
+        runner: Optional[Runner] = None,
+    ):
+        self.commande = list(commande)
+        self.model = model
+        # L'effort de raisonnement est un choix d'évaluation, pas une constante :
+        # `agy --effort none|low|medium|high|xhigh|max`.
+        self.effort = effort
+        self.timeout = timeout
+        self._runner: Runner = runner or _executer
+
+    def prier(self, messages: list[dict]) -> str:
+        if not self.model:
+            raise ModeleError("aucun modèle nommé : --modele-nom ou GOLEM_MODELE")
+        appel = [*self.commande, "--model", self.model, "--print",
+                 _prompt_depuis_messages(messages)]
+        if self.effort:
+            appel += ["--effort", self.effort]
+        try:
+            code, sortie, erreur = self._runner(appel, self.timeout)
+        except subprocess.TimeoutExpired:
+            raise ModeleError(f"{self.commande[0]} n'a pas rendu de réponse en {self.timeout} s")
+        except OSError as exc:
+            raise ModeleError(f"{self.commande[0]} introuvable : {exc}")
+        if code != 0:
+            raise ModeleError(
+                f"{self.commande[0]} a rendu le code {code} : {erreur.strip()[:200]}"
+            )
+        texte = sortie.strip()
+        if not texte:
+            raise ModeleError("le client n'a rendu aucun texte")
+        return texte
 
 
 # ════════════════════════════════════════════════════════════════

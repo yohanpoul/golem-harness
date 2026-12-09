@@ -65,18 +65,27 @@ class Enregistreur:
 
 
 class TestRegistre(unittest.TestCase):
-    def test_les_quatre_voies_sont_declarees(self):
+    def test_les_cinq_voies_sont_declarees(self):
         self.assertEqual(
             sorted(providers.noms()),
-            sorted(["google-abonnement", "google-ai-studio", "openrouter", "simule"]),
+            sorted(["antigravity-cli", "google-abonnement", "google-ai-studio",
+                    "openrouter", "simule"]),
         )
 
     def test_l_abonnement_est_oauth_et_les_clus_sont_api_key(self):
         """La distinction d'Hermès : `auth_type` oauth contre un tuple de clé."""
         self.assertEqual(providers.REGISTRE["google-abonnement"].auth, "oauth")
+        self.assertEqual(providers.REGISTRE["antigravity-cli"].auth, "oauth")
         self.assertEqual(providers.REGISTRE["openrouter"].auth, "api-key")
         self.assertEqual(providers.REGISTRE["google-ai-studio"].auth, "api-key")
         self.assertEqual(providers.REGISTRE["simule"].auth, "simule")
+
+    def test_seule_la_voie_client_porte_un_commande(self):
+        """`agy` porte la route de Néon ; les autres voies parlent HTTP."""
+        self.assertEqual(providers.REGISTRE["antigravity-cli"].commande, "agy")
+        self.assertEqual(providers.REGISTRE["antigravity-cli"].protocole, "cli")
+        for identifiant in ("google-abonnement", "openrouter", "google-ai-studio", "simule"):
+            self.assertEqual(providers.REGISTRE[identifiant].commande, "")
 
     def test_seule_la_voie_abonnement_parle_le_protocole_de_code_assist(self):
         self.assertEqual(providers.REGISTRE["google-abonnement"].protocole, "code-assist")

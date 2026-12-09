@@ -25,8 +25,10 @@ from runtime import (
     BoucleAgent,
     EtatAgent,
     ModeleAPI,
+    ModeleCLI,
     ModeleError,
     ModeleSimule,
+    _prompt_depuis_messages,
     OutilInconnu,
     Outils,
     VERSION,
@@ -459,6 +461,72 @@ class TestCLI(unittest.TestCase):
         with redirect_stdout(sortie):
             with self.assertRaises(SystemExit):
                 principal([])
+
+
+class FauxRunner(unittest.TestCase):
+    """Un runner qui retient l'appel au lieu de lancer le client."""
+
+    def __init__(self, code=0, sortie="réndu", erreur="", lev=None):
+        self.code, self.sortie, self.erreur, self.lev = code, sortie, erreur, lev
+        self.appels: list = []
+
+    def __call__(self, appel, timeout):
+        self.appels.append((list(appel), timeout))
+        if self.lev:
+            raise self.lev
+        return self.code, self.sortie, self.erreur
+
+
+class TestModeleCLI(unittest.TestCase):
+    """La voie du client `agy` : la route que l'API directe ne sert pas."""
+
+    def test_il_construit_l_appel_du_client(self):
+        runner = FauxRunner(sortie="prêt\n")
+        texte = ModeleCLI(["agy"], model="gemini-4-neon-high",
+                          runner=runner).prier([{"role": "user", "content": "Dis prêt"}])
+        self.assertEqual(texte, "prêt")
+        appel, _ = runner.appels[0]
+        self.assertEqual(appel[:5], ["agy", "--model", "gemini-4-neon-high", "--print", "Dis prêt"])
+
+    def test_l_effort_voyage_seulement_quand_il_est_demande(self):
+        sans = FauxRunner()
+        ModeleCLI(["agy"], model="m", runner=sans).prier([{"role": "user", "content": "x"}])
+        self.assertNotIn("--effort", sans.appels[0][0])
+        avec = FauxRunner()
+        ModeleCLI(["agy"], model="m", effort="xhigh", runner=avec).prier(
+            [{"role": "user", "content": "x"}])
+        appel = avec.appels[0][0]
+        self.assertEqual(appel[appel.index("--effort") + 1], "xhigh")
+
+    def test_un_code_de_sortie_non_nul_devient_une_erreur(self):
+        with self.assertRaises(ModeleError) as contexte:
+            ModeleCLI(["agy"], model="m", runner=FauxRunner(code=1, sortie="", erreur="panne")).prier(
+                [{"role": "user", "content": "x"}])
+        self.assertIn("panne", str(contexte.exception))
+
+    def test_un_client_muet_devient_une_erreur(self):
+        with self.assertRaises(ModeleError):
+            ModeleCLI(["agy"], model="m", runner=FauxRunner(sortie="   ")).prier(
+                [{"role": "user", "content": "x"}])
+
+    def test_un_depassement_de_delai_devient_une_erreur(self):
+        import subprocess
+        with self.assertRaises(ModeleError) as contexte:
+            ModeleCLI(["agy"], model="m", runner=FauxRunner(lev=subprocess.TimeoutExpired("agy", 1))).prier(
+                [{"role": "user", "content": "x"}])
+        self.assertIn("en 300 s", str(contexte.exception))
+
+    def test_sans_modele_nomme_cest_une_erreur(self):
+        with self.assertRaises(ModeleError):
+            ModeleCLI(["agy"], runner=FauxRunner()).prier([{"role": "user", "content": "x"}])
+
+    def test_les_roles_autres_que_user_sont_nommes_dans_le_prompt(self):
+        prompt = _prompt_depuis_messages([
+            {"role": "system", "content": "Sois le golem."},
+            {"role": "user", "content": "Écris."},
+        ])
+        self.assertIn("[system]\nSois le golem.", prompt)
+        self.assertIn("\n\nÉcris.", prompt)
 
 
 if __name__ == "__main__":
