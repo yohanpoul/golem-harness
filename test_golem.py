@@ -11,6 +11,8 @@ prêt à vivre, et jamais écrasé par une seconde installation.
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,6 +23,7 @@ from golem import (
     INDEX_MEMOIRE,
     LIVRE_ENTETE,
     _discuter,
+    _inventaire,
     installer,
 )
 from noyau import HarnaisKabbalistique, Inscription
@@ -151,6 +154,41 @@ class TestInstallation(unittest.TestCase):
         dossier = installer(self.dossier)
         self.assertEqual(dossier, self.dossier)
         self.assertTrue(dossier.is_dir())
+
+
+class TestMiseAJour(unittest.TestCase):
+    """La mise à jour d'une installation : le code se met à jour, les données restent.
+
+    Même posture qu'Hermès Agent : le code vient du dépôt, les données vivent à
+    côté et ne sont jamais dans le dépôt. La mise à jour fait l'inventaire des
+    données avant et après : si un fichier a disparu, elle le dit et rend 1.
+    """
+
+    def setUp(self):
+        self.dossier = Path(tempfile.mkdtemp(prefix="golem-maj-"))
+        self.code = self.dossier / "golem"
+        shutil.copytree(Path(__file__).resolve().parent, self.code,
+                        ignore=shutil.ignore_patterns(".git", "data", "__pycache__"))
+        self.donnees = self.code / "data"
+        self.donnees.mkdir()
+        (self.donnees / "etat.json").write_text('{"etre": "NEFESH"}', encoding="utf-8")
+        (self.donnees / "livre.md").write_text("# livre\nun souvenir\n", encoding="utf-8")
+
+    def test_la_mise_a_jour_garde_les_donnees(self):
+        resultat = subprocess.run(
+            ["python3", "golem.py", "--update", "--dossier", str(self.donnees)],
+            cwd=self.code, capture_output=True, text=True, timeout=90)
+        self.assertEqual(resultat.returncode, 0, resultat.stdout + resultat.stderr)
+        self.assertIn("données gardées à 100 %", resultat.stdout)
+        self.assertIn("n'est pas un dépôt git", resultat.stdout)
+        self.assertTrue((self.donnees / "etat.json").is_file())
+        self.assertIn("un souvenir",
+                      (self.donnees / "livre.md").read_text(encoding="utf-8"))
+
+    def test_l_inventaire_des_donnees_compte_chaque_fichier(self):
+        inventaire = _inventaire(self.donnees)
+        self.assertEqual(sorted(inventaire), ["etat.json", "livre.md"])
+        self.assertGreater(inventaire["etat.json"], 0)
 
 
 if __name__ == "__main__":

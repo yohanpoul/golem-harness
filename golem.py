@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -400,6 +401,61 @@ def demo() -> int:
     return 0 if rapport.termine else 1
 
 
+def _inventaire(dossier: Path) -> dict[str, int]:
+    """L'inventaire des données privées d'une installation : fichier → taille."""
+    if not dossier.is_dir():
+        return {}
+    return {
+        str(f.relative_to(dossier)): f.stat().st_size
+        for f in sorted(dossier.rglob("*")) if f.is_file()
+    }
+
+
+def _mettre_a_jour(dossier: Path, inscription: Inscription) -> int:
+    """Met à jour le CODE d'une installation sans toucher à SES DONNÉES.
+
+    Même posture qu'Hermès Agent : le code vient du dépôt, les données vivent
+    à côté et ne sont jamais dans le dépôt. `git pull --ff-only`, puis la
+    ré-installation idempotente. L'inventaire des données est fait avant et
+    après : si un fichier a disparu, la mise à jour le dit et rend 1.
+    """
+    avant = _inventaire(dossier)
+    racine = Path(__file__).resolve().parent
+    distants = subprocess.run(
+        ["git", "-C", str(racine), "remote"],
+        capture_output=True, text=True, timeout=30).stdout.split() if (racine / ".git").is_dir() else []
+    if (racine / ".git").is_dir() and not distants:
+        print("[mise à jour] pas de distant configuré : ce code est déjà la "
+              "version de référence ; les données sont réinstallées")
+    if (racine / ".git").is_dir() and distants:
+        ancien = subprocess.run(
+            ["git", "-C", str(racine), "describe", "--tags", "--always"],
+            capture_output=True, text=True, timeout=30).stdout.strip()
+        pull = subprocess.run(
+            ["git", "-C", str(racine), "pull", "--ff-only"],
+            capture_output=True, text=True, timeout=120)
+        nouveau = subprocess.run(
+            ["git", "-C", str(racine), "describe", "--tags", "--always"],
+            capture_output=True, text=True, timeout=30).stdout.strip()
+        print(f"[mise à jour] version : {ancien} → {nouveau}")
+        if pull.returncode != 0:
+            detail = (pull.stdout + pull.stderr).strip()
+            print(f"[mise à jour] le pull a échoué : {detail}")
+            return 1
+    elif not (racine / ".git").is_dir():
+        print("[mise à jour] ce dossier n'est pas un dépôt git : "
+              "seules les données sont réinstallées ici")
+    installer(dossier, inscription)
+    apres = _inventaire(dossier)
+    perdus = sorted(n for n in avant if n not in apres)
+    garde = f"{len(apres)} fichier(s), {sum(apres.values())} octets"
+    if perdus:
+        print(f"[mise à jour] données gardées : {garde} ; PERDUS : {perdus}")
+        return 1
+    print(f"[mise à jour] données gardées à 100 % : {garde}")
+    return 0
+
+
 def principal(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="golem",
@@ -411,6 +467,11 @@ def principal(argv: list[str] | None = None) -> int:
     parser.add_argument("--install", action="store_true",
                         help="poser le dossier dédié (data/) avec toute la "
                              "configuration par défaut, prêt à vivre")
+    parser.add_argument("--update", action="store_true",
+                        help="mettre à jour le code de CETTE installation sans "
+                             "toucher à ses données : git pull puis ré-installation "
+                             "idempotente ; l'inventaire des données est fait avant "
+                             "et après pour prouver qu'aucune n'a disparu")
     parser.add_argument("--version", action="store_true", help="afficher la version")
     parser.add_argument("--modele", choices=["api", "simule"], default=None,
                         help="forcera api ou simule (défaut : api si un secret existe)")
@@ -488,6 +549,9 @@ def principal(argv: list[str] | None = None) -> int:
 
     if args.demo:
         return demo()
+
+    if args.update:
+        return _mettre_a_jour(dossier_course, constitution_par_defaut(args))
 
     if args.install:
         dossier = installer(dossier_course, constitution_par_defaut(args))
