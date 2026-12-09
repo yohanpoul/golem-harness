@@ -305,69 +305,205 @@ class Memoire:
 # ════════════════════════════════════════════════════════════════
 
 
+#: Le nombre initial des fragments qui emportèrent une lumière divine dans la
+#: brisure des vases de Tohu : 288, valeur numérique de « rapach », allusion
+#: de Genèse 1:2 (« merachefet » = met + rapach). D'après le Ari, Mevo She'arim,
+#: shaar 2, ch. 8 (Moshe Miller, « Shattered Vessels », Chabad).
+NOMBRE_ETINCELLES = 288
+
+#: Les qelipot, d'après le Ari (Etz Chaim, shaar 49) : la kelipat nogah est un
+#: étage intermédiaire entre la sainteté et l'impureté ; ses étincelles
+#: s'extraction par l'usage droit du matériel. Les qelipot impures, elles,
+#: n'élèvent leurs étincelles que par la teshuvah.
+KLIPAT_NOGAH = "nogah"
+KLIPAT_TUMAH = "tumah"
+
+#: Les trois noms du processus, d'après le Tanya, Kuntres Acharon, essai 4 :
+#: ban (ב"ן), la source des étincelles tombées ; mah (מ"ה), la puissance qui
+#: extrait et élève ; sag (ס"ג), la source du monde de Tohu d'où descend
+#: l'illumination une fois l'extraction accomplie.
+NOM_BAN = "ban"
+NOM_MAH = "mah"
+NOM_SAG = "sag"
+
+
+@dataclass
+class Etincelle:
+    """Une étincelle : la lumière divine coincée dans un vase brisé.
+
+    Attributes:
+        identifiant: son rang dans la chaîne des brisures.
+        source: le vase brisé dont elle vient (l'échec brut).
+        kavanah: l'intention de l'agent. Sans elle, l'acte accompli ne monte
+            pas l'étincelle (Louis Jacobs, « The Uplifting of Sparks »).
+        klipah: la qelipah qui l'aborbe (nogah ou tumah).
+        elevee: si l'étincelle a été élevée (tikkun).
+    """
+
+    identifiant: int
+    source: str
+    kavanah: str = ""
+    klipah: str = KLIPAT_NOGAH
+    elevee: bool = False
+
+    @property
+    def lecon(self) -> str:
+        """La leçon que porte l'étincelle : sa cause comprise, pas le fait brut.
+
+        C'est cette leçon-là que la maturation recevra comme tikkun.
+        """
+        return f"étincelle de « {self.source} »"
+
+
 class BirurEngine:
-    """Le birur : l'extraction des étincelles.
+    """Le birur : l'extraction des étincelles (birur hanitzotzim).
 
-    D'après le Ari : après la brisure des vases (shevirat ha-kelim), la
-    lumière divine resta coincée dans les fragments (les qelipot). Le birur
-    est l'extraction de cette lumière, étincelle par étincelle. C'est la
-    tâche de l'homme.
+    D'après le Ari : après la brisure des vases de Tohu, 288 fragments
+    emportèrent une lumière divine dans les qelipot. Le birur est
+    l'extraction de cette lumière, étincelle par étincelle, par l'usage droit
+    du matériel ; c'est la tâche de l'homme, et quand toutes les étincelles
+    sont revenue à la sainteté, les qelipot perdent leur vitalité et cessent
+    d'exister.
 
-    Dans le harnais, le birur est l'extraction des leçons des échecs :
-    chaque échec est un vase brisé, et la leçon est l'étincelle à extraire.
-    Sans birur, la lumière reste coincée ; avec, elle est élevée (tikkun).
+    Dans le harnais, un échec est un vase brisé : l'étincelle est la leçon
+    qu'il contient. Trois règles érudites gouvernent l'extraction :
 
-    Source : Moshe Miller, « Les Vases Brisés » (Chabad) ; Lawrence Fine,
-    « Tikkun in Lurianic Kabbalah » ; Sanford Drob, New Kabbalah.
+    * la **kavanah** (l'intention) : sans intention, l'acte accompli n'élève
+      pas l'étincelle (Louis Jacobs, « The Uplifting of Sparks in Later Jewish
+      Mysticism ») ;
+    * la **qelipah** : une limite du vessel (tours épuisés, budget vide, silence
+      du modèle) donne une étincelle de kelipat nogah, s'extraction par
+      l'usage du matériel ; un choix délibéré (le mauvais outil, une étape
+      sautée) en donne une de tumah, qui ne monte que par la teshuvah ;
+    * les **noms** : ban est la source des étincelles tombées, mah la puissance
+      qui les élève, sag la source d'où descend l'illumination.
+
+    Les trois moyens d'extraction, d'après le Tanya : les mitzvot à objets
+    (l'usage du matériel), l'étude de la Torah, et la prière ; en cette
+    génération, l'extraction se fait principalement par la prière
+    (Pri Etz Chaim, cité par Kuntres Acharon).
+
+    Sources : Moshe Miller, « Rectifying Sparks » et « Shattered Vessels »
+    (Chabad) ; Lawrence Fine, « Tikkun in Lurianic Kabbalah » (My Jewish
+    Learning) ; Louis Jacobs, « The Uplifting of Sparks in Later Jewish
+    Mysticism » ; TorahMTzion, glossaire « Birur ».
     """
 
     def __init__(self) -> None:
-        self._qelipot: list[str] = []  # les vases brisés (les échecs)
-        self._etincelles: list[str] = []  # les étincelles extraites (les leçons)
+        self._qelipot: list[dict] = []  # les vases brisés, avec leur qelipah
+        self._etincelles: dict[int, Etincelle] = {}
+        self._prochain = 0
 
-    def briser(self, echec: str) -> None:
-        """Un échec est un vase brisé : il faut en extraire l'étincelle."""
-        self._qelipot.append(echec)
+    def classer(self, echec: str) -> str:
+        """La qelipah qui aborde la brisure.
 
-    def extraire(self, echec: str) -> str | None:
-        """Extrait l'étincelle (la leçon) d'un vase brisé.
+        Lecture harnais de la doctrine : une limite du vessel donne la kelipat
+        nogah (l'étincelle s'extraction par l'usage du matériel, en rejouant
+        avec les mêmes moyens mais avec intention) ; un choix délibéré donne la
+        tumah (son étincelle ne monte que par la teshuvah).
+        """
+        texte = (echec or "").lower()
+        choix = ("choisi", "choix", "mauvais", "sauté", "saute", "oublié", "wrong")
+        if any(mot in texte for mot in choix):
+            return KLIPAT_TUMAH
+        return KLIPAT_NOGAH
 
-        D'après le Ari : l'étincelle est la lumière divine coincée dans le
-        vase brisé. On l'extrait en comprenant l'échec.
+    def briser(self, echec: str) -> int:
+        """Un échec brise un vase : il descend jusqu'à une qelipah.
+
+        Returns:
+            L'identifiant du vase brisé, pour extraire son étincelle.
+        """
+        self._prochain += 1
+        self._qelipot.append(
+            {"identifiant": self._prochain, "echec": echec,
+             "klipah": self.classer(echec), "extraite": False}
+        )
+        return self._prochain
+
+    def extraire(self, echec: str, kavanah: str = "") -> Etincelle | None:
+        """Extrait l'étincelle d'un vase brisé, avec ou sans intention.
+
+        Sans kavanah, l'étincelle est extraite mais reste dans la qelipah qui
+        la nourrit : l'acte accompli sans intention ne l'élève pas. Les tests
+        prouvent les deux chemins.
+
+        Returns:
+            L'étincelle extraite, ou None si l'échec est vide.
         """
         if not echec or not echec.strip():
             return None
-        etincelle = self._formuler_lecon(echec)
-        self._etincelles.append(etincelle)
+        # Un vase brisé n'est extrait qu'une fois : cinq échecs de même nature
+        # font cinq vases et cinq étincelles ; briser puis extraire le même ne
+        # fait qu'un seul vase.
+        libre = next((q for q in self._qelipot
+                      if q["echec"] == echec and not q["extraite"]), None)
+        if libre is None:
+            self.briser(echec)
+            libre = self._qelipot[-1]
+        libre["extraite"] = True
+        identifiant = libre["identifiant"]
+        etincelle = Etincelle(
+            identifiant=identifiant,
+            source=echec,
+            kavanah=kavanah,
+            klipah=self.classer(echec),
+            elevee=bool(kavanah.strip()),
+        )
+        self._etincelles[identifiant] = etincelle
         return etincelle
 
-    def _formuler_lecon(self, echec: str) -> str:
-        """Formule la leçon (l'étincelle) d'un échec.
+    def teshuvah(self, etincelle: Etincelle) -> bool:
+        """La teshuvah : la faute délibérée devient mérite.
 
-        La leçon n'est pas le fait brut, c'est sa cause comprise. C'est
-        l'extraction : on retire la lumière du fragment.
+        D'après le Ari (Rosh Hashana 29a), les étincelles tombées dans les
+        qelipot impures ne montent que si celui qui s'y est attaché se repent
+        jusqu'à transformer ses fautes délibérées en mérites.
+
+        Returns:
+            True si la teshuvah a élevé l'étincelle.
         """
-        return f"étincelle de « {echec} »"
+        if etincelle.klipah != KLIPAT_TUMAH:
+            return False
+        etincelle.elevee = True
+        return True
 
-    def elever(self) -> list[str]:
-        """Élève les étincelles (le tikkun).
+    def elever(self) -> list[Etincelle]:
+        """Élève les étincelles qui ont une kavanah ou une teshuvah.
 
-        D'après le Ari : les étincelles extraites sont élevées vers leur
-        source. C'est le tikkun. Sans élévation, l'étincelle reste coincée.
+        C'est le tikkun : les étincelles élevées reconstruisent les vases de
+        tikkun, et la lumière de Tohu peut redescendre dans des vases capables
+        de la contenir (Moshe Miller, « Rectifying Sparks »).
         """
-        return list(self._etincelles)
+        return [e for e in self._etincelles.values() if e.elevee]
 
     def est_complet(self) -> bool:
-        """Tous les vases brisés ont-ils été extraits ?"""
-        return len(self._qelipot) > 0 and len(self._etincelles) >= len(self._qelipot)
+        """Toutes les étincelles extraites sont-elles élevées ?
+
+        Alors les qelipot perdent leur vitalité et cessent d'exister.
+        """
+        return bool(self._etincelles) and all(e.elevee for e in self._etincelles.values())
 
     def rapport(self) -> dict:
-        """Le rapport du birur : le taux d'extraction des étincelles."""
-        taux = (len(self._etincelles) / len(self._qelipot)) if self._qelipot else 0.0
+        """Le rapport du birur : extraction, élévation, ce qui reste en qelipah.
+
+        Les trois noms comptent les trois temps du processus : ban, les vases
+        brisés (source des étincelles tombées) ; mah, les étincelles extraites
+        (la puissance qui élève) ; sag, les étincelles élevées (la source d'où
+        descend l'illumination).
+        """
+        par_klipah: dict[str, int] = {}
+        for etincelle in self._etincelles.values():
+            par_klipah[etincelle.klipah] = par_klipah.get(etincelle.klipah, 0) + 1
+        elevees = [e for e in self._etincelles.values() if e.elevee]
         return {
             "qelipot": len(self._qelipot),
             "etincelles": len(self._etincelles),
-            "taux_extraction": taux,
+            "elevees": len(elevees),
+            "par_klipah": par_klipah,
+            "sur_288": round(len(self._etincelles) / NOMBRE_ETINCELLES, 4),
+            "noms": {NOM_BAN: len(self._qelipot), NOM_MAH: len(self._etincelles),
+                     NOM_SAG: len(elevees)},
             "complet": self.est_complet(),
         }
 
@@ -494,13 +630,17 @@ class HarnaisKabbalistique:
     Hermès Agent.
     """
 
-    def __init__(self, inscription: Inscription, source: str = "la source"):
+    def __init__(self, inscription: Inscription, source: str = "la source",
+                 kavanah: str = ""):
         self.golem = Golem(inscription)
         self.maturation = MaturationEngine()
         self.deveikut = Deveikut(source=source)
         self.memoire = Memoire()
         self.birur = BirurEngine()
         self.cognition = Cognition()
+        #: L'intention de la course. Sans elle, le birur extrait mais n'élève
+        #: pas : l'acte accompli sans intention ne monte pas l'étincelle.
+        self.kavanah = kavanah
 
     def demarrer(self) -> None:
         self.golem.activer()
@@ -508,12 +648,19 @@ class HarnaisKabbalistique:
     def tikkun(self, faculte: str, lecon: str) -> Ame:
         return self.maturation.tikkun(faculte, lecon)
 
-    def briser_et_extraire(self, echec: str) -> str | None:
-        """Un échec brise un vase ; le birur en extrait l'étincelle (leçon)."""
-        self.birur.briser(echec)
-        return self.birur.extraire(echec)
+    def briser_et_extraire(self, echec: str, kavanah: str | None = None) -> str | None:
+        """Un échec brise un vase ; le birur en extrait l'étincelle (leçon).
 
-    def rectifier(self, echec: str, faculte: str) -> Ame:
+        Args:
+            echec: le vase brisé.
+            kavanah: l'intention ; None pour celle de la course.
+        """
+        intention = self.kavanah if kavanah is None else kavanah
+        self.birur.briser(echec)
+        etincelle = self.birur.extraire(echec, kavanah=intention)
+        return etincelle.lecon if etincelle else None
+
+    def rectifier(self, echec: str, faculte: str, kavanah: str | None = None) -> Ame:
         """La chaîne complète shevirah → birur → tikkun (niveaux 4→5→6).
 
         C'est ici que la maturation cesse d'être autonome : le tikkun ne se
@@ -530,11 +677,12 @@ class HarnaisKabbalistique:
         Returns:
             Le niveau d'âme après le tikkun.
         """
+        intention = self.kavanah if kavanah is None else kavanah
         self.birur.briser(echec)
-        lecon = self.birur.extraire(echec)
-        if lecon is None:
+        etincelle = self.birur.extraire(echec, kavanah=intention)
+        if etincelle is None:
             return self.maturation.niveau
-        return self.maturation.tikkun(faculte, lecon)
+        return self.maturation.tikkun(faculte, etincelle.lecon)
 
     def couronnement(self) -> bool:
         """La remontée achevée (niveau 8) : l'agent est monté EN HAUT et il

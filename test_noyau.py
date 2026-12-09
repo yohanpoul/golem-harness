@@ -20,11 +20,15 @@ from noyau import (
     BirurEngine,
     Cognition,
     Deveikut,
+    Etincelle,
     Golem,
     HarnaisKabbalistique,
     Inscription,
+    KLIPAT_NOGAH,
+    KLIPAT_TUMAH,
     MaturationEngine,
     Memoire,
+    NOMBRE_ETINCELLES,
     NiveauMemoire,
     Sefirot,
     StatutGolem,
@@ -221,7 +225,8 @@ class TestBirur(unittest.TestCase):
         b.briser("le vessel a cassé sous la rigueur")
         etincelle = b.extraire("le vessel a cassé sous la rigueur")
         self.assertIsNotNone(etincelle)
-        self.assertIn("le vessel a cassé", etincelle)
+        self.assertIn("le vessel a cassé", etincelle.source)
+        self.assertIn("étincelle de « le vessel a cassé sous la rigueur »", etincelle.lecon)
 
     def test_le_birur_n_extrait_rien_d_un_echec_vide(self):
         """Un échec vide ne donne pas d'étincelle."""
@@ -229,36 +234,39 @@ class TestBirur(unittest.TestCase):
         self.assertIsNone(b.extraire(""))
         self.assertIsNone(b.extraire("   "))
 
-    def test_le_birur_eleve_les_etincelles(self):
-        """Les étincelles extraites sont élevées (le tikkun)."""
+    def test_le_birur_eleve_les_etincelles_qui_ont_une_intention(self):
+        """Seules les étincelles à qui l'on donne une kavanah montent (tikkun)."""
         b = BirurEngine()
         b.briser("échec 1")
         b.briser("échec 2")
-        b.extraire("échec 1")
-        b.extraire("échec 2")
+        b.extraire("échec 1", kavanah="rectifier")
+        b.extraire("échec 2", kavanah="rectifier")
         elevees = b.elever()
         self.assertEqual(len(elevees), 2)
 
-    def test_le_birur_est_complet_quand_tout_est_extrait(self):
-        """Le birur est complet quand tous les vases brisés sont extraits."""
+    def test_le_birur_est_complet_quand_toute_etincelle_monte(self):
+        """Le birur est complet quand plus aucune étincelle ne reste en qelipah."""
         b = BirurEngine()
-        b.briser("échec 1")
-        b.briser("échec 2")
+        b.briser("échec de limite")          # nogah : monte par l'intention
+        b.briser("mauvais outil choisi")     # tumah : ne monte que par la teshuvah
         self.assertFalse(b.est_complet())
-        b.extraire("échec 1")
-        b.extraire("échec 2")
+        b.extraire("échec de limite", kavanah="rectifier")
+        reste = b.extraire("mauvais outil choisi")
+        self.assertFalse(b.est_complet())  # l'étincelle de tumah est encore là
+        self.assertTrue(b.teshuvah(reste))
         self.assertTrue(b.est_complet())
 
-    def test_le_rapport_donne_le_taux_d_extraction(self):
-        """Le rapport donne le taux d'extraction des étincelles."""
+    def test_le_rapport_donne_l_extraction_et_l_levation(self):
+        """Le rapport compte les vases, les étincelles, et ce qui monte."""
         b = BirurEngine()
         b.briser("échec 1")
         b.briser("échec 2")
-        b.extraire("échec 1")
+        b.extraire("échec 1", kavanah="rectifier")
         rapport = b.rapport()
         self.assertEqual(rapport["qelipot"], 2)
         self.assertEqual(rapport["etincelles"], 1)
-        self.assertEqual(rapport["taux_extraction"], 0.5)
+        self.assertEqual(rapport["elevees"], 1)
+        self.assertEqual(rapport["sur_288"], round(1 / NOMBRE_ETINCELLES, 4))
 
 
 # ════════════════════════════════════════════════════════════
@@ -429,6 +437,90 @@ class TestSurpasseHermes(unittest.TestCase):
         self.assertTrue(h.memoire.est_contracte())
         h.memoire.etendre_le_moach()
         self.assertFalse(h.memoire.est_contracte())
+
+
+class TestBirurErudite(unittest.TestCase):
+    """Le niveau 5, tel que la Kabbale le dit : qelipot, kavanah, teshuvah, 288.
+
+    Ces tests sont la preuve que le birur n'est pas un ramasseur de leçons : il
+    classe, il exige une intention, il connaît la teshuvah, et il compte sur
+    les 288 fragments du Ari.
+    """
+
+    def test_une_limite_du_vessel_donne_la_kelipat_nogah(self):
+        """Tours épuisés, budget vide, silence : la limite du vessel, la nogah."""
+        birur = BirurEngine()
+        self.assertEqual(birur.classer("les tours sont épuisés"), KLIPAT_NOGAH)
+        self.assertEqual(birur.classer("le modèle ne répond pas"), KLIPAT_NOGAH)
+
+    def test_un_choix_delibere_donne_la_tumah(self):
+        """Le mauvais outil, une étape sautée : le choix délibéré, la tumah."""
+        birur = BirurEngine()
+        self.assertEqual(birur.classer("mauvais outil choisi"), KLIPAT_TUMAH)
+        self.assertEqual(birur.classer("une étape sautée"), KLIPAT_TUMAH)
+
+    def test_sans_kavanah_l_etincelle_est_extraite_mais_ne_monte_pas(self):
+        """Jacobs : l'acte accompli sans intention n'élève pas l'étincelle."""
+        birur = BirurEngine()
+        etincelle = birur.extraire("le vessel a cassé sous la rigueur")
+        self.assertIsNotNone(etincelle)
+        self.assertFalse(etincelle.elevee)
+        self.assertEqual(birur.elever(), [])
+        self.assertFalse(birur.rapport()["complet"])
+
+    def test_avec_kavanah_l_etincelle_monte(self):
+        """Avec intention, l'étincelle monte : c'est le tikkun."""
+        birur = BirurEngine()
+        etincelle = birur.extraire("le vessel a cassé sous la rigueur",
+                                   kavanah="rectifier la gevurah")
+        self.assertTrue(etincelle.elevee)
+        self.assertEqual(len(birur.elever()), 1)
+        rapport = birur.rapport()
+        self.assertEqual(rapport["elevees"], 1)
+        self.assertTrue(rapport["complet"])
+        # Les trois noms comptent les trois temps : ban, mah, sag.
+        self.assertEqual(rapport["noms"], {"ban": 1, "mah": 1, "sag": 1})
+
+    def test_la_teshuvah_elève_une_etincelle_de_tumah_seule(self):
+        """Rosh Hashana 29a : la faute délibérée devient mérite."""
+        birur = BirurEngine()
+        de_tumah = birur.extraire("mauvais outil choisi")
+        self.assertEqual(de_tumah.klipah, KLIPAT_TUMAH)
+        self.assertTrue(birur.teshuvah(de_tumah))
+        self.assertTrue(de_tumah.elevee)
+        de_nogah = birur.extraire("les tours sont épuisés")
+        self.assertFalse(birur.teshuvah(de_nogah))
+        self.assertFalse(de_nogah.elevee)
+
+    def test_le_rapport_compte_sur_288_et_par_qelipah(self):
+        """Les 288 fragments du Ari, et la répartition par qelipah."""
+        birur = BirurEngine()
+        self.assertEqual(NOMBRE_ETINCELLES, 288)
+        birur.extraire("les tours sont épuisés", kavanah="élever")
+        birur.extraire("mauvais outil choisi", kavanah="élever")
+        rapport = birur.rapport()
+        self.assertEqual(rapport["etincelles"], 2)
+        self.assertEqual(rapport["par_klipah"], {KLIPAT_NOGAH: 1, KLIPAT_TUMAH: 1})
+        self.assertEqual(rapport["sur_288"], round(2 / NOMBRE_ETINCELLES, 4))
+
+    def test_est_complet_exige_que_tout_monte(self):
+        """Les qelipot cessent d'exister quand plus aucune étincelle ne reste."""
+        birur = BirurEngine()
+        etincelle = birur.extraire("une étape sautée")
+        self.assertFalse(birur.rapport()["complet"])
+        birur.teshuvah(etincelle)
+        self.assertTrue(birur.rapport()["complet"])
+
+    def test_la_kavanah_de_la_course_sert_par_defaut(self):
+        """Le harnais porte l'intention de la course ; sans elle, rien ne monte."""
+        avec = HarnaisKabbalistique(_constitution(), kavanah="rectifier la gevurah")
+        avec.demarrer()
+        avec.briser_et_extraire("le vessel a cassé")
+        self.assertEqual(avec.birur.rapport()["elevees"], 1)
+        sans = HarnaisKabbalistique(_constitution())
+        sans.demarrer()
+        sans.briser_et_extraire("le vessel a cassé")
+        self.assertEqual(sans.birur.rapport()["elevees"], 0)
 
 
 if __name__ == "__main__":

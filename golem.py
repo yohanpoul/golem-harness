@@ -35,7 +35,7 @@ import tempfile
 from pathlib import Path
 
 import providers
-from noyau import HarnaisKabbalistique, Inscription
+from noyau import NOMBRE_ETINCELLES, HarnaisKabbalistique, Inscription
 from runtime import (
     VERSION,
     BoucleAgent,
@@ -279,6 +279,23 @@ def _secret_present(args: argparse.Namespace) -> bool:
                 or os.environ.get("OPENROUTER_API_KEY"))
 
 
+def _afficher_birur(harnais) -> None:
+    """Le birur, tel que la Kabbale le compte : ce qui monte, ce qui reste.
+
+    Affiché après chaque course : les vases brisés, les étincelles extraites,
+    celles qui ont monté (kavanah ou teshuvah), la répartition par qelipah, et
+    le compte sur les 288 fragments du Ari.
+    """
+    rapport = harnais.birur.rapport()
+    if rapport["qelipot"] == 0:
+        return
+    par_qelipah = " · ".join(f"{cle} : {nombre}" for cle, nombre in
+                             sorted(rapport["par_klipah"].items()))
+    print(f"  birur : {rapport['qelipot']} vase(s) brisé(s) · "
+          f"{rapport['etincelles']} étincelle(s) · {rapport['elevees']} élevée(s) · "
+          f"{par_qelipah} · sur {NOMBRE_ETINCELLES} : {rapport['sur_288']}")
+
+
 def _afficher_rapport(rapport, titre: str = "rapport") -> None:
     print(f"\n[{titre}]")
     if rapport.termine:
@@ -328,6 +345,7 @@ def demo() -> int:
         "puis clos la tâche."
     )
     _afficher_rapport(rapport, "démonstration")
+    _afficher_birur(harnais)
     print(f"\n[dossier de démonstration] {dossier}")
     return 0 if rapport.termine else 1
 
@@ -379,6 +397,10 @@ def principal(argv: list[str] | None = None) -> int:
     parser.add_argument("--dossier", default=None,
                         help="le dossier de la course : l'état et les outils y vivent. "
                              "Sans lui, le dossier privé du dépôt (data/).")
+    parser.add_argument("--kavanah", default="",
+                        help="l'intention de la course. Sans elle, le birur extrait "
+                             "l'étincelle mais ne l'élève pas (Kuntres Acharon, "
+                             "essais 4 : sans kavanah, l'acte n'élève pas).")
     args = parser.parse_args(argv)
 
     # Le dossier de la course, unique racine de tout ce que le golem lit ou écrit.
@@ -423,7 +445,8 @@ def principal(argv: list[str] | None = None) -> int:
               f"{len(etat.tikkuns)} tikkun(s), {len(etat.livre)} ligne(s) de livre")
     else:
         harnais = HarnaisKabbalistique(
-            constitution_par_defaut(args), source=args.source
+            constitution_par_defaut(args), source=args.source,
+            kavanah=args.kavanah
         )
         print("[état] première course : une nouvelle constitution est inscrite")
 
@@ -446,6 +469,7 @@ def principal(argv: list[str] | None = None) -> int:
         return 1
 
     _afficher_rapport(rapport)
+    _afficher_birur(harnais)
     chemin = etat_du_harnais(harnais).sauvegarder(chemin_etat)
     print(f"\n[état] sauvegardé : {chemin}")
     return 0 if rapport.termine else 1
