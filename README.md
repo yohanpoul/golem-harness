@@ -258,13 +258,29 @@ défaut. Golem est un subrepo Git propre (code seul, `data/` privé). L'orchestr
 branchée dans la boucle** : le `BoucleAgent` porte le mochin dans la
 constitution et l'orchestration dans son rapport. Le même jour, **les cinq
 vases** (`outils.py`) tiennent en course réelle : chercher, exécuter et
-déléguer marchent sur l'abonnement Google (170 tests).
+déléguer marchent sur l'abonnement Google. Le même jour, **le capteur**
+(`runtime.Capteur`) refuse un mensonge en course réelle, et **la mémoire a
+une pression** (`noyau.Memoire`, MemGPT/Letta) : 184 tests.
 
 **La barre de la V1**, six points mesurés : la boucle tient ✅, la voie de
-connexion réelle ✅, **la surface d'outils** ❌ (deux vases contre quarante
-outils chez Hermès), le tikkun automatique ❌, la mémoire reliée à la
-maturation ❌, l'expérience d'usage ❌. Les trois premiers pas jusqu'à la V1 :
-les cinq vases (faits), le niveau 6 (tikkun complet), le niveau 8 (deveikut
-complète). Prochain pas : le niveau 6, puis relier la mémoire à la maturation. Etendre la maturation
-reste le fond : la Kabbale a des dizaines et centaines d'enseignements sur
-chaque niveau d'âme, qui feront grandir le harnais indéfiniment (V1 → V100).
+connexion réelle ✅, **la surface d'outils** ✅ (les cinq vases, tenus en
+course réelle), le tikkun automatique ❌, la mémoire reliée à la maturation ❌,
+l'expérience d'usage ❌. Les pas jusqu'à la V1 : le niveau 6 (tikkun complet),
+le niveau 8 (deveikut complète), puis la V1.1 (l'expérience d'usage). Prochain
+pas : le niveau 6.
+
+### Les portes (voies d'usage)
+
+- **Orca** (`stablyai/orca`, dépôt officiel) : pilote **tout agent CLI**
+  (« if it runs in a terminal, it runs in Orca »). Golem n'aurait rien à
+  écrire pour être piloté : Orca lance `golem.py "tâche"` dans un terminal.
+  L'intégration profonde (status, chat structuré, reprise, comptes) demanderait
+  un mode `golem serve` (ACP) ou un profil d'agent en données ; or le point de
+  contribution `contributes.agentHarnesses` d'Orca est **réservé, pas encore
+  formaté**. **Décision (09/12) : porte gratuite, V1.1. Elle ne change rien au
+  corps de Golem et ne tient aucun point de la barre, donc elle ne passe pas
+  avant le niveau 6 ni le niveau 8.**
+- **Le chat dans le terminal** : V1.1, une fois le niveau 8 tenu.
+- **L'ACP** (`golem serve`) : V2, quand Orca ou un autre client le demandera. Etendre la maturation reste le fond : la Kabbale a des dizaines et centaines
+d'enseignements sur chaque niveau d'âme, qui feront grandir le harnais
+indéfiniment (V1 → V100).
