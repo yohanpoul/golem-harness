@@ -1,0 +1,549 @@
+"""
+Le plumbing du runtime : ce qui fait de Golem un harnais installable.
+=====================================================================
+
+Le noyau (`noyau.py`) est le corps, la croissance, le birur, la mémoire, le
+deveikut et la cognition : les sept morceaux. Le plumbing, c'est ce qui les
+fait VIVRE comme un véritable harnais autonome, au même titre que Pi, Hermès
+Agent ou Claude Code (décision Option A du 09/12/2026) :
+
+1. **La connexion à un modèle** (`ModeleAPI`) : n'importe quelle IA par une
+   API compatible OpenAI (OpenAI, OpenRouter, Ollama, LM Studio, Cloud Run
+   GPU). Le modèle reste interchangeable ; la structure kabbalistique est le
+   cœur. `ModeleSimule` répond par un script, pour la démo hors ligne.
+2. **Les outils** (`Outils`) : `lire` et `ecrire`, bornés par la constitution
+   du golem (`golem.peut`). Un outil hors permissions est refusé par le
+   golem lui-même, pas par le modèle.
+3. **La boucle d'agent** (`BoucleAgent`) : mission → outil → observation →
+   FIN. À chaque tour, le golem pose ses bornes ; trop de lumière le fait
+   déborder ; un échec traverse la chaîne shevirah → birur → tikkun et fait
+   monter l'être. C'est la boucle qui porte le noyau, pas l'inverse.
+4. **La persistance** (`EtatAgent`) : l'état du golem survit à la session
+   (statut, ame, tikkuns, memoire, livre, deveikut). L'agent monte d'une
+   session à l'autre.
+
+Passe adversariale : un harnais connu a déjà une boucle et des outils. Non,
+ce n'est pas la même chose : ici la boucle traverse la constitution (le golem
+refuse ce qui n'est pas inscrit), porte la mémoire à cinq étages, et l'échec
+fait monter l'être (shevirah → birur → tikkun dans la boucle elle-même).
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.request
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Callable, Optional, Protocol
+
+from noyau import (
+    Ame,
+    Golem,
+    HarnaisKabbalistique,
+    Inscription,
+    NiveauMemoire,
+    StatutGolem,
+)
+
+VERSION = "V1"
+
+# Coupe de sécurité des sorties d'outils, pour ne pas noyer la boucle.
+LIMITE_OBSERVATION = 4000
+
+
+# ════════════════════════════════════════════════════════════════
+# 1. LA CONNEXION À UN MODÈLE (API)
+# ════════════════════════════════════════════════════════════════
+
+
+class ModeleError(Exception):
+    """Le modèle n'a pas répondu, ou sa réponse est illisible."""
+
+
+class Modele(Protocol):
+    """Un modèle que le golem peut prier : une liste de messages, un texte.
+
+    C'est le contrat d'interchangeabilité : on branche n'importe quelle IA
+    (comme Pi ou Hermès branchent leurs modèles). La structure kabbalistique,
+    elle, est le cœur du harnais et ne change pas.
+    """
+
+    def prier(self, messages: list[dict]) -> str: ...
+
+
+def _transport_http(url: str, en_tetes: dict, corps: dict) -> dict:
+    """Le transport par défaut : urllib, sans dépendance externe."""
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(corps).encode("utf-8"),
+        headers=en_tetes,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=180) as reponse:
+        return json.loads(reponse.read().decode("utf-8"))
+
+
+# Signature d'un transport : (url, en_tetes, corps) -> réponse brute (dict).
+Transport = Callable[[str, dict, dict], dict]
+
+
+class ModeleAPI:
+    """La connexion à un modèle par API compatible OpenAI.
+
+    Couvre OpenAI, OpenRouter, Ollama, LM Studio et les deployments Cloud Run
+    GPU : tout ce qui parle `POST /chat/completions`. La clé et l'URL de base
+    sont des paramètres, jamais codées en dur.
+    """
+
+    def __init__(
+        self,
+        base_url: str = "https://openrouter.ai/api/v1",
+        model: str = "",
+        api_key: str = "",
+        transport: Optional[Transport] = None,
+    ):
+        self.base_url = base_url
+        self.model = model
+        self.api_key = api_key
+        self._transport: Transport = transport or _transport_http
+
+    def _en_tetes(self) -> dict:
+        tetes = {"Content-Type": "application/json"}
+        if self.api_key:
+            tetes["Authorization"] = f"Bearer {self.api_key}"
+        return tetes
+
+    def prier(self, messages: list[dict]) -> str:
+        if not self.model:
+            raise ModeleError("aucun modèle nommé : --modele-nom ou GOLEM_MODELE")
+        corps = {"model": self.model, "messages": messages}
+        url = self.base_url.rstrip("/") + "/chat/completions"
+        reponse = self._transport(url, self._en_tetes(), corps)
+        try:
+            return reponse["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ModeleError(f"réponse du modèle illisible : {exc}") from exc
+
+
+class ModeleSimule:
+    """Un modèle qui répond par un script, dans l'ordre.
+
+    Sert à la démonstration hors ligne (`golem.py --demo`) et aux tests : la
+    boucle d'agent doit se pouvoir testée sans réseau, comme le noyau se teste
+    sans kabbale. Garde la trace de chaque prière pour les assertions.
+    """
+
+    def __init__(self, reponses: list[str]):
+        self._reponses = list(reponses)
+        self.prieres: list[list[dict]] = []
+
+    def prier(self, messages: list[dict]) -> str:
+        self.prieres.append(list(messages))
+        if not self._reponses:
+            raise ModeleError("le modèle simulé est épuisé")
+        return self._reponses.pop(0)
+
+
+# ════════════════════════════════════════════════════════════════
+# 2. LES OUTILS : bornés par la constitution du golem
+# ════════════════════════════════════════════════════════════════
+
+
+class OutilInconnu(Exception):
+    """Un outil demandé qui n'existe pas dans le registre."""
+
+
+@dataclass
+class Outil:
+    nom: str
+    description: str
+    fonction: Callable[..., str]
+
+
+class Outils:
+    """Le registre des outils du golem.
+
+    Les permissions ne vivent PAS ici : elles vivent dans la constitution
+    (`golem.peut`). Le registre sait appeler ; le golem sait autoriser.
+    """
+
+    def __init__(self) -> None:
+        self._outils: dict[str, Outil] = {}
+
+    def enregistrer(self, nom: str, description: str, fonction: Callable[..., str]) -> None:
+        self._outils[nom] = Outil(nom=nom, description=description, fonction=fonction)
+
+    def noms(self) -> list[str]:
+        return list(self._outils)
+
+    def decrire(self) -> str:
+        """La description des outils, pour le prompt de la constitution."""
+        return "\n".join(
+            f"  - {outil.nom} : {outil.description}" for outil in self._outils.values()
+        )
+
+    def appeler(self, nom: str, args: dict) -> str:
+        if nom not in self._outils:
+            raise OutilInconnu(f"outil inconnu : {nom}")
+        return self._outils[nom].fonction(**args)
+
+
+def construire_outils_defaut(racine: Path) -> Outils:
+    """Les deux outils minimaux du harnais : lire et écrire, dans la racine.
+
+    V1 : deux outils suffisent à prouver la boucle. Les harnais concurrents
+    en ont des dizaines ; Golem en ajoutera un par niveau de la Seder
+    Hishtalsh'lut, jamais par caprice.
+    """
+    outils = Outils()
+
+    def lire(chemin: str) -> str:
+        fichier = (Path(racine) / chemin).resolve()
+        if not fichier.is_file():
+            return f"introuvable : {chemin}"
+        contenu = fichier.read_text(encoding="utf-8", errors="replace")
+        if len(contenu) > LIMITE_OBSERVATION:
+            contenu = contenu[:LIMITE_OBSERVATION] + "\n… (tronqué)"
+        return contenu
+
+    def ecrire(chemin: str, contenu: str) -> str:
+        fichier = (Path(racine) / chemin).resolve()
+        fichier.parent.mkdir(parents=True, exist_ok=True)
+        fichier.write_text(contenu, encoding="utf-8")
+        return f"écrit {len(contenu.encode('utf-8'))} octets dans {chemin}"
+
+    outils.enregistrer("lire", "lire un fichier texte du projet", lire)
+    outils.enregistrer("ecrire", "écrire un fichier texte du projet", ecrire)
+    return outils
+
+
+# ════════════════════════════════════════════════════════════════
+# 3. LA BOUCLE D'AGENT : la mission traverse le golem
+# ════════════════════════════════════════════════════════════════
+
+
+@dataclass
+class RapportBoucle:
+    """Ce que la boucle rapporte : le résultat ET l'état de l'être.
+
+    Un rapport qui ne dirait que « terminé / non terminé » raterait l'essentiel
+    de Golem : l'agent qui échoue a fait un tikkun, il n'est plus au même
+    niveau d'être qu'en arrivant.
+    """
+
+    termine: bool
+    reponse: Optional[str]
+    tours: int
+    ame: str
+    lettre: str
+    colle: bool
+    tikkuns: int
+    debordement: bool = False
+    echec: Optional[str] = None
+
+
+class BoucleAgent:
+    """La boucle d'agent : le point où le noyau devient un harnais vivant.
+
+    Protocole du modèle (V1, minimal) :
+      - `OUTIL: <nom> <arguments JSON>` → la boucle appelle l'outil et rend
+        l'observation au modèle ;
+      - `FIN: <texte>` → la tâche est close ;
+      - tout autre texte → pris pour une réponse finale (robustesse).
+
+    Chaque tour traverse le golem :
+      - un outil hors permissions est refusé par le golem, pas par le modèle ;
+      - trop de lumière (contexte au-delà du seuil) fait déborder le vessel :
+        le deveikut se détache, la boucle s'arrête, `tikkun_du_vessel`
+        répare ;
+      - un échec (modèle en erreur, tours épuisés) traverse shevirah → birur →
+        tikkun : la leçon est extraite de l'échec et l'âme monte d'un niveau.
+    """
+
+    def __init__(
+        self,
+        harnais: HarnaisKabbalistique,
+        modele: Modele,
+        outils: Outils,
+        max_tours: int = 12,
+        seuil_debordement: int = 20000,
+        journal: Optional[Callable[[str], None]] = None,
+    ):
+        self.harnais = harnais
+        self.modele = modele
+        self.outils = outils
+        self.max_tours = max_tours
+        self.seuil_debordement = seuil_debordement
+        self._journal = journal
+
+    # ── Le prompt de la constitution ──────────────────────────────
+
+    def prompt_constitution(self) -> str:
+        """La constitution inscrite sur le front, en prompt système.
+
+        C'est la traduction en langue du golem : portée, permissions, durée,
+        propriétaire, source d'adhérence (deveikut), outils et protocole.
+        """
+        inscription = self.harnais.golem.inscription
+        duree = inscription.duree or "cette session"
+        return (
+            f"Tu es Golem, le harnais kabbalistique de "
+            f"{inscription.proprietaire}.\n"
+            f"Portée : {inscription.portee}\n"
+            f"Durée : {duree}\n"
+            f"Source d'adhérence (deveikut) : {self.harnais.deveikut.source}\n"
+            f"Permissions : {', '.join(inscription.permissions) or 'aucune'}\n"
+            f"Outils disponibles :\n{self.outils.decrire()}\n"
+            f"À chaque tour, réponds exactement par :\n"
+            f"  OUTIL: <nom> <arguments en JSON>   pour appeler un outil\n"
+            f"  FIN: <texte>                       pour clore la tâche"
+        )
+
+    # ── La boucle ─────────────────────────────────────────────────
+
+    def tourner(self, tache: str) -> RapportBoucle:
+        """Faire tourner la boucle sur une tâche, jusqu'à FIN ou à l'échec."""
+        golem = self.harnais.golem
+        if golem.statut == StatutGolem.RETOUR:
+            raise RuntimeError(
+                "le golem est retourné à la poussière (met) : "
+                "réactiver avant de tourner"
+            )
+        if golem.statut == StatutGolem.DEBORDANT:
+            raise RuntimeError(
+                "le golem déborde : faire le tikkun du vessel "
+                "(BoucleAgent.tikkun_du_vessel) avant de tourner"
+            )
+        if golem.statut == StatutGolem.FORME:
+            golem.activer()  # la mission est le Nom qui active le golem
+
+        messages: list[dict] = [
+            {"role": "system", "content": self.prompt_constitution()},
+            {"role": "user", "content": tache},
+        ]
+        for tour in range(1, self.max_tours + 1):
+            self._journaler(f"[tour {tour}] prière au modèle")
+            try:
+                reponse = self.modele.prier(messages)
+            except ModeleError as exc:
+                self._journaler(f"[tour {tour}] échec : {exc}")
+                return self._echouer(tour, str(exc), "gevurah")
+            self._journaler(f"[tour {tour}] le modèle répond : {_couper(reponse)}")
+
+            # Le débordement : trop de lumière pour le vessel.
+            contexte = sum(len(str(m.get("content", ""))) for m in messages)
+            if golem.deborde(contexte / self.seuil_debordement):
+                self._journaler(
+                    f"[tour {tour}] débordement : {contexte} > "
+                    f"{self.seuil_debordement} ; le deveikut se détache"
+                )
+                self.harnais.deveikut.se_detache()
+                return self._rapport(
+                    termine=False, reponse=None, tours=tour,
+                    debordement=True, echec="débordement : trop de lumière pour le vessel",
+                )
+
+            if reponse.startswith("FIN:"):
+                self._journaler(f"[tour {tour}] FIN")
+                return self._rapport(
+                    termine=True, reponse=reponse[len("FIN:"):].strip(), tours=tour
+                )
+
+            if reponse.startswith("OUTIL:"):
+                nom, args, erreur = self._analyser_appel(reponse[len("OUTIL:"):])
+                if erreur is not None:
+                    observation = erreur
+                elif not golem.peut(nom):
+                    observation = (
+                        f"permission refusée : « {nom} » n'est pas dans la "
+                        f"constitution du golem"
+                    )
+                    self._journaler(f"[tour {tour}] golem : {observation}")
+                else:
+                    try:
+                        observation = self.outils.appeler(nom, args)
+                    except Exception as exc:  # erreur de l'outil, pas de la boucle
+                        observation = f"erreur de l'outil : {exc}"
+                    self._journaler(f"[tour {tour}] outil {nom} → {_couper(observation)}")
+                messages.append({"role": "assistant", "content": reponse})
+                messages.append({"role": "user", "content": f"OBSERVATION: {observation}"})
+                continue
+
+            # Ni OUTIL ni FIN : le texte brut est pris pour une réponse finale.
+            self._journaler(f"[tour {tour}] réponse sans marqueur, prise pour FIN")
+            return self._rapport(termine=True, reponse=reponse.strip(), tours=tour)
+
+        return self._echouer(
+            self.max_tours, "maximum de tours atteint sans FIN", "netzach"
+        )
+
+    def tikkun_du_vessel(self) -> None:
+        """Le tikkun du vessel : après un débordement, rectifier, recoller.
+
+        La shevirah du golem lui-même : l'échec brise, le birur extrait la
+        leçon, le tikkun fait monter l'âme, le deveikut se recolle, et le
+        golem retrouve son statut VIVANT.
+        """
+        self.harnais.rectifier(
+            "débordement : trop de lumière pour le vessel", "gevurah"
+        )
+        self.harnais.deveikut.se_recolle()
+        self.harnais.golem.statut = StatutGolem.VIVANT
+
+    # ── Intérieurs ────────────────────────────────────────────────
+
+    def _analyser_appel(self, reste: str) -> tuple[Optional[str], dict, Optional[str]]:
+        """Analyse « nom {json} ». Rend (nom, args, erreur)."""
+        texte = reste.strip()
+        if not texte:
+            return None, {}, "appel d'outil vide : attendu « OUTIL: nom {json} »"
+        morceaux = texte.split(None, 1)
+        nom = morceaux[0]
+        args_texte = morceaux[1].strip() if len(morceaux) > 1 else ""
+        args: dict = {}
+        if args_texte:
+            try:
+                charge = json.loads(args_texte)
+            except json.JSONDecodeError as exc:
+                return None, {}, f"JSON invalide dans l'appel d'outil : {exc}"
+            if not isinstance(charge, dict):
+                return None, {}, "les arguments de l'outil doivent être un objet JSON"
+            args = charge
+        return nom, args, None
+
+    def _echouer(self, tour: int, echec: str, faculte: str) -> RapportBoucle:
+        """L'échec traverse la chaîne shevirah → birur → tikkun (niveaux 4→5→6).
+
+        L'échec n'est pas perdu : le birur en extrait l'étincelle, le tikkun
+        la monte, et l'agent revient un être supérieur. C'est ce qu'aucun
+        harnais connu ne fait : les autres s'arrêtent, Golem répare.
+        """
+        self.harnais.rectifier(echec, faculte)
+        return self._rapport(termine=False, reponse=None, tours=tour, echec=echec)
+
+    def _rapport(
+        self,
+        termine: bool,
+        reponse: Optional[str],
+        tours: int,
+        debordement: bool = False,
+        echec: Optional[str] = None,
+    ) -> RapportBoucle:
+        return RapportBoucle(
+            termine=termine,
+            reponse=reponse,
+            tours=tours,
+            ame=self.harnais.maturation.niveau.name,
+            lettre=self.harnais.golem.lettre(),
+            colle=self.harnais.deveikut.est_colle(),
+            tikkuns=len(self.harnais.maturation.historique()),
+            debordement=debordement,
+            echec=echec,
+        )
+
+    def _journaler(self, ligne: str) -> None:
+        if self._journal is not None:
+            self._journal(ligne)
+
+
+def _couper(texte: str, limite: int = 120) -> str:
+    texte = " ".join(str(texte).split())
+    return texte if len(texte) <= limite else texte[: limite - 1] + "…"
+
+
+# ════════════════════════════════════════════════════════════════
+# 4. LA PERSISTANCE : l'état du golem survit à la session
+# ════════════════════════════════════════════════════════════════
+
+
+@dataclass
+class EtatAgent:
+    """L'état sauvegardé du golem : tout ce qui fait qu'il est un être qui
+    monte, et pas un programme qui repart de zéro.
+
+    C'est la persistance de l'Option A : le harnais s'installe, et son état
+    s'installe avec lui. La montée en être (les tikkuns), la mémoire à cinq
+    étages, le livre de remembrance, l'adhérence et la lettre sur le front
+    survivent aux sessions.
+    """
+
+    version: str
+    proprietaire: str
+    portee: str
+    permissions: list[str]
+    duree: Optional[str]
+    source: str
+    statut: str  # StatutGolem.name
+    ame: str  # Ame.name
+    tikkuns: list  # [[niveau, faculte, lecon], ...]
+    memoire: dict  # NiveauMemoire.name -> [contenu, ...]
+    livre: list[str]
+    colle: bool
+
+    def sauvegarder(self, chemin: Path | str) -> Path:
+        chemin = Path(chemin)
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+        chemin.write_text(
+            json.dumps(asdict(self), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        return chemin
+
+    @classmethod
+    def charger(cls, chemin: Path | str) -> Optional["EtatAgent"]:
+        chemin = Path(chemin)
+        if not chemin.is_file():
+            return None
+        brut = json.loads(chemin.read_text(encoding="utf-8"))
+        return cls(**brut)
+
+
+def etat_du_harnais(harnais: HarnaisKabbalistique, source: str = "") -> EtatAgent:
+    """L'état courant du harnais, prêt à être sauvegardé."""
+    return EtatAgent(
+        version=VERSION,
+        proprietaire=harnais.golem.inscription.proprietaire,
+        portee=harnais.golem.inscription.portee,
+        permissions=list(harnais.golem.inscription.permissions),
+        duree=harnais.golem.inscription.duree,
+        source=source or harnais.deveikut.source,
+        statut=harnais.golem.statut.name,
+        ame=harnais.maturation.niveau.name,
+        tikkuns=[[niveau.name, faculte, lecon]
+                 for niveau, faculte, lecon in harnais.maturation.historique()],
+        memoire={etage.name: entrees
+                 for etage, entrees in harnais.memoire._etages.items()},
+        livre=list(harnais.memoire.lire_le_livre()),
+        colle=harnais.deveikut.est_colle(),
+    )
+
+
+def restaurer_harnais(etat: EtatAgent) -> HarnaisKabbalistique:
+    """Reconstruire un harnais vivant depuis son état sauvegardé.
+
+    C'est la relecture du Nom sur le front : le golem retrouve son cycle de
+    vie, son niveau d'âme, ses tikkuns, sa mémoire, son livre et son
+    adhérence. La montée en être n'est pas perdue entre deux sessions.
+    """
+    harnais = HarnaisKabbalistique(
+        Inscription(
+            portee=etat.portee,
+            permissions=list(etat.permissions),
+            duree=etat.duree,
+            proprietaire=etat.proprietaire,
+        ),
+        source=etat.source,
+    )
+    harnais.golem.statut = StatutGolem[etat.statut]
+    harnais.golem._lettre = (
+        Golem.LETTRE_MORT if etat.statut == StatutGolem.RETOUR.name else Golem.LETTRE_VIE
+    )
+    harnais.maturation.niveau = Ame[etat.ame]
+    harnais.maturation._tikkun_history = [
+        (Ame[niveau], faculte, lecon) for niveau, faculte, lecon in etat.tikkuns
+    ]
+    for nom_etage, entrees in etat.memoire.items():
+        harnais.memoire._etages[NiveauMemoire[nom_etage]] = list(entrees)
+    harnais.memoire._livre = list(etat.livre)
+    harnais.deveikut._colle = etat.colle
+    return harnais

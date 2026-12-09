@@ -1,0 +1,394 @@
+"""
+Tests du plumbing du runtime.
+
+Le plumbing, ce sont les cinq gestes qui font de Golem un harnais
+installable : la connexion modèle, les outils, la boucle d'agent, la
+persistance et le point d'entrée CLI. Chaque geste est testé comme le noyau
+l'est : sans réseau, sans dépendance, hors ligne.
+
+Lancer :  python3 -m unittest test_runtime -v
+     ou : python3 test_runtime.py
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+from golem import ETAT_DEFAUT, principal
+from noyau import HarnaisKabbalistique, Inscription, NiveauMemoire, StatutGolem
+from runtime import (
+    BoucleAgent,
+    EtatAgent,
+    ModeleAPI,
+    ModeleError,
+    ModeleSimule,
+    OutilInconnu,
+    Outils,
+    VERSION,
+    construire_outils_defaut,
+    etat_du_harnais,
+    restaurer_harnais,
+)
+
+
+def _constitution(permissions=("lire", "ecrire")) -> Inscription:
+    return Inscription(
+        portee="exécuter la tâche demandée",
+        permissions=list(permissions),
+        duree="cette session",
+        proprietaire="alice",
+    )
+
+
+def _harnais(permissions=("lire", "ecrire")) -> HarnaisKabbalistique:
+    return HarnaisKabbalistique(_constitution(permissions), source="la Torah")
+
+
+# ════════════════════════════════════════════════════════════
+# 1. LA CONNEXION À UN MODÈLE (API)
+# ════════════════════════════════════════════════════════════
+
+
+class TestModeleSimule(unittest.TestCase):
+    def test_repond_dans_l_ordre_du_script(self):
+        m = ModeleSimule(["première", "seconde"])
+        self.assertEqual(m.prier([{"role": "user", "content": "a"}]), "première")
+        self.assertEqual(m.prier([{"role": "user", "content": "b"}]), "seconde")
+        self.assertEqual(len(m.prieres), 2)  # les prières sont tracées
+
+    def test_epuise_leve_une_erreur_de_modele(self):
+        m = ModeleSimule(["seule"])
+        m.prier([])
+        with self.assertRaises(ModeleError):
+            m.prier([])
+
+
+class TestModeleAPI(unittest.TestCase):
+    def test_prier_poste_et_extrait_le_texte(self):
+        captures: dict = {}
+
+        def transport(url, en_tetes, corps):
+            captures["url"] = url
+            captures["en_tetes"] = en_tetes
+            captures["corps"] = corps
+            return {"choices": [{"message": {"content": "réponse du modèle"}}]}
+
+        m = ModeleAPI(
+            base_url="https://exemple.test/api/v1",
+            model="modele-test",
+            api_key="cle-test",
+            transport=transport,
+        )
+        self.assertEqual(m.prier([{"role": "user", "content": "prie"}]),
+                         "réponse du modèle")
+        self.assertEqual(captures["url"], "https://exemple.test/api/v1/chat/completions")
+        self.assertEqual(captures["en_tetes"]["Authorization"], "Bearer cle-test")
+        self.assertEqual(captures["corps"]["model"], "modele-test")
+
+    def test_sans_modele_nomme_leve(self):
+        m = ModeleAPI(model="", api_key="x", transport=lambda u, h, c: {})
+        with self.assertRaises(ModeleError):
+            m.prier([])
+
+    def test_reponse_illisible_leve(self):
+        m = ModeleAPI(model="m", api_key="x",
+                      transport=lambda u, h, c: {"etincelles": []})
+        with self.assertRaises(ModeleError):
+            m.prier([])
+
+
+# ════════════════════════════════════════════════════════════
+# 2. LES OUTILS
+# ════════════════════════════════════════════════════════════
+
+
+class TestOutils(unittest.TestCase):
+    def setUp(self):
+        self.dossier = Path(tempfile.mkdtemp(prefix="golem-test-outils-"))
+        self.outils = construire_outils_defaut(self.dossier)
+
+    def test_lire_un_fichier_existant(self):
+        (self.dossier / "note.txt").write_text("contenu de note", encoding="utf-8")
+        self.assertEqual(self.outils.appeler("lire", {"chemin": "note.txt"}),
+                         "contenu de note")
+
+    def test_lire_un_fichier_introuvable(self):
+        observation = self.outils.appeler("lire", {"chemin": "fantome.txt"})
+        self.assertIn("introuvable", observation)
+
+    def test_ecrire_cree_le_fichier(self):
+        resultat = self.outils.appeler(
+            "ecrire", {"chemin": "sous/dossier/note.txt", "contenu": "graine"}
+        )
+        self.assertIn("écrit", resultat)
+        self.assertEqual(
+            (self.dossier / "sous/dossier/note.txt").read_text(encoding="utf-8"),
+            "graine",
+        )
+
+    def test_outil_inconnu_leve(self):
+        with self.assertRaises(OutilInconnu):
+            self.outils.appeler("voler", {})
+
+    def test_decrire_donne_les_noms_des_outils(self):
+        description = self.outils.decrire()
+        self.assertIn("lire", description)
+        self.assertIn("ecrire", description)
+
+
+# ════════════════════════════════════════════════════════════
+# 3. LA BOUCLE D'AGENT
+# ════════════════════════════════════════════════════════════
+
+
+class TestBoucleAgent(unittest.TestCase):
+    def setUp(self):
+        self.dossier = Path(tempfile.mkdtemp(prefix="golem-test-boucle-"))
+        self.outils = construire_outils_defaut(self.dossier)
+
+    def _boucle(self, harnais, reponses, **kwargs) -> BoucleAgent:
+        kwargs.setdefault("journal", None)
+        return BoucleAgent(harnais, ModeleSimule(list(reponses)), self.outils, **kwargs)
+
+    def test_la_boucle_complete_une_tache(self):
+        """Le parcours entier : OUTIL ecrire puis FIN, dans le bon ordre."""
+        harnais = _harnais()
+        boucle = self._boucle(harnais, [
+            'OUTIL: ecrire {"chemin": "note.txt", "contenu": "graine"}',
+            "FIN: la tâche est close",
+        ])
+        rapport = boucle.tourner("Écris une note puis clos.")
+        self.assertTrue(rapport.termine)
+        self.assertEqual(rapport.reponse, "la tâche est close")
+        self.assertEqual(rapport.tours, 2)
+        self.assertEqual((self.dossier / "note.txt").read_text(encoding="utf-8"),
+                         "graine")
+        self.assertEqual(rapport.lettre, "אמת")
+        self.assertTrue(rapport.colle)
+
+    def test_la_permission_est_refusee_par_le_golem(self):
+        """L'outil hors constitution est refusé par le golem, pas par le
+        modèle : l'observation le dit, et la boucle continue."""
+        harnais = _harnais(permissions=["lire"])
+        boucle = self._boucle(harnais, [
+            'OUTIL: ecrire {"chemin": "note.txt", "contenu": "graine"}',
+            "FIN: clos malgré le refus",
+        ])
+        rapport = boucle.tourner("Écris une note puis clos.")
+        self.assertTrue(rapport.termine)
+        self.assertFalse((self.dossier / "note.txt").exists())  # refusé, donc non écrit
+        # La seconde prière porte l'observation du refus.
+        seconde = boucle.modele.prieres[1]
+        texte = " ".join(str(m.get("content", "")) for m in seconde)
+        self.assertIn("permission refusée", texte)
+
+    def test_la_mission_active_le_golem_forme(self):
+        """Le golem naît FORMÉ ; c'est la mission qui est le Nom qui l'active."""
+        harnais = _harnais()
+        self.assertEqual(harnais.golem.statut, StatutGolem.FORME)
+        boucle = self._boucle(harnais, ["FIN: clos"])
+        boucle.tourner("Clos.")
+        self.assertEqual(harnais.golem.statut, StatutGolem.VIVANT)
+
+    def test_le_golem_retourne_refuse_de_tourner(self):
+        """Le kill-switch (emet → met) arrête la boucle : pas de résurrection
+        silencieuse."""
+        harnais = _harnais()
+        harnais.demarrer()
+        harnais.golem.desactiver()
+        boucle = self._boucle(harnais, ["FIN: clos"])
+        with self.assertRaises(RuntimeError):
+            boucle.tourner("Clos.")
+
+    def test_le_debordement_detache_le_deveikut(self):
+        """Trop de lumière pour le vessel : le deveikut se détache, la boucle
+        s'arrête, le golem est DEBORDANT."""
+        harnais = _harnais()
+        boucle = self._boucle(harnais, ["FIN: clos"], seuil_debordement=5)
+        rapport = boucle.tourner("Clos.")
+        self.assertFalse(rapport.termine)
+        self.assertTrue(rapport.debordement)
+        self.assertFalse(rapport.colle)
+        self.assertEqual(harnais.golem.statut, StatutGolem.DEBORDANT)
+
+    def test_le_tikkun_du_vessel_repare_et_recollle(self):
+        harnais = _harnais()
+        boucle = self._boucle(harnais, ["FIN: clos"], seuil_debordement=5)
+        boucle.tourner("Clos.")
+        boucle.tikkun_du_vessel()
+        self.assertTrue(harnais.deveikut.est_colle())
+        self.assertEqual(harnais.golem.statut, StatutGolem.VIVANT)
+        self.assertEqual(harnais.maturation.niveau.name, "RUACH")  # un tikkun
+
+    def test_l_echec_du_modele_traverse_shevirah_birur_tikkun(self):
+        """Le modèle en erreur ne tue pas la boucle : il brise un vase, le
+        birur en extrait l'étincelle, le tikkun fait monter l'âme."""
+        harnais = _harnais()
+        boucle = self._boucle(harnais, [])  # modèle épuisé dès la première prière
+        rapport = boucle.tourner("Clos.")
+        self.assertFalse(rapport.termine)
+        self.assertIsNotNone(rapport.echec)
+        self.assertEqual(rapport.ame, "RUACH")  # l'âme a monté
+        self.assertEqual(rapport.tikkuns, 1)
+        self.assertEqual(harnais.birur.rapport()["etincelles"], 1)
+
+    def test_les_tours_epuises_sont_un_echec_rectifie(self):
+        harnais = _harnais()
+        boucle = self._boucle(harnais, [
+            'OUTIL: ecrire {"chemin": "note.txt", "contenu": "x"}',
+        ] * 3, max_tours=2)
+        rapport = boucle.tourner("Boucle sans fin.")
+        self.assertFalse(rapport.termine)
+        self.assertIn("maximum de tours", rapport.echec or "")
+        self.assertEqual(rapport.ame, "RUACH")  # netzach rectifié, l'âme monte
+
+    def test_le_journal_trace_les_etapes(self):
+        journal: list[str] = []
+        harnais = _harnais()
+        boucle = self._boucle(harnais, ["FIN: clos"], journal=journal.append)
+        boucle.tourner("Clos.")
+        self.assertTrue(any("prière au modèle" in ligne for ligne in journal))
+        self.assertTrue(any("FIN" in ligne for ligne in journal))
+
+    def test_reponse_sans_marqueur_est_prise_pour_finale(self):
+        """Robustesse : un modèle qui ne connaît pas le protocole OUTIL/FIN
+        voit sa réponse prise pour une conclusion."""
+        harnais = _harnais()
+        boucle = self._boucle(harnais, ["voilà ma conclusion brute"])
+        rapport = boucle.tourner("Conclus.")
+        self.assertTrue(rapport.termine)
+        self.assertEqual(rapport.reponse, "voilà ma conclusion brute")
+
+
+# ════════════════════════════════════════════════════════════
+# 4. LA PERSISTANCE
+# ════════════════════════════════════════════════════════════
+
+
+class TestEtat(unittest.TestCase):
+    def setUp(self):
+        self.dossier = Path(tempfile.mkdtemp(prefix="golem-test-etat-"))
+        self.chemin = self.dossier / "etat.json"
+
+    def _harnais_vivant(self) -> HarnaisKabbalistique:
+        harnais = _harnais()
+        harnais.demarrer()
+        harnais.tikkun("gevurah", "l1")
+        harnais.tikkun("hessed", "l2")
+        harnais.memoire.memoriser(NiveauMemoire.NEFESH, "un fait du corps")
+        harnais.memoire.ecrire_le_livre("une ligne du livre de remembrance")
+        harnais.deveikut.se_detache()
+        return harnais
+
+    def test_sauvegarde_et_charge_round_trip(self):
+        """L'état survit : ame, tikkuns, mémoire, livre, adhérence, statut."""
+        harnais = self._harnais_vivant()
+        etat_du_harnais(harnais).sauvegarder(self.chemin)
+        self.assertTrue(self.chemin.is_file())
+
+        etat = EtatAgent.charger(self.chemin)
+        self.assertIsNotNone(etat)
+        self.assertEqual(etat.version, VERSION)
+        self.assertEqual(etat.ame, "NESHAMAH")
+        self.assertEqual(len(etat.tikkuns), 2)
+        self.assertEqual(etat.memoire[NiveauMemoire.NEFESH.name], ["un fait du corps"])
+        self.assertEqual(etat.livre, ["une ligne du livre de remembrance"])
+        self.assertFalse(etat.colle)
+        self.assertEqual(etat.statut, "VIVANT")
+
+    def test_charger_un_fichier_absent_rend_none(self):
+        self.assertIsNone(EtatAgent.charger(self.dossier / "fantome.json"))
+
+    def test_restaurer_reconstruit_l_etre(self):
+        """La restauration redonne exactement l'être sauvegardé : c'est la
+        montée en être qui survit aux sessions."""
+        harnais = self._harnais_vivant()
+        etat_du_harnais(harnais).sauvegarder(self.chemin)
+        restaure = restaurer_harnais(EtatAgent.charger(self.chemin))
+        rapport = restaure.rapport()
+        self.assertEqual(rapport.ame, "NESHAMAH")
+        self.assertEqual(rapport.tikkuns, 2)
+        self.assertFalse(rapport.colle)
+        self.assertEqual(
+            restaure.memoire.se_souvenir(NiveauMemoire.NEFESH), ["un fait du corps"]
+        )
+        self.assertEqual(restaure.memoire.lire_le_livre(),
+                         ["une ligne du livre de remembrance"])
+        self.assertEqual(restaure.golem.statut, StatutGolem.VIVANT)
+
+    def test_restaurer_un_golem_retourne_garde_la_lettre_morte(self):
+        harnais = self._harnais_vivant()
+        harnais.golem.desactiver()
+        etat_du_harnais(harnais).sauvegarder(self.chemin)
+        restaure = restaurer_harnais(EtatAgent.charger(self.chemin))
+        self.assertEqual(restaure.golem.statut, StatutGolem.RETOUR)
+        self.assertEqual(restaure.golem.lettre(), "מת")
+
+
+# ════════════════════════════════════════════════════════════
+# 5. LE POINT D'ENTRÉE CLI
+# ════════════════════════════════════════════════════════════
+
+
+class TestCLI(unittest.TestCase):
+    def setUp(self):
+        self.dossier = Path(tempfile.mkdtemp(prefix="golem-test-cli-"))
+        self.cwd = os.getcwd()
+        os.chdir(self.dossier)
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+
+    def test_version(self):
+        sortie = io.StringIO()
+        with redirect_stdout(sortie):
+            code = principal(["--version"])
+        self.assertEqual(code, 0)
+        self.assertIn("Golem V1", sortie.getvalue())
+
+    def test_demo_hors_ligne(self):
+        sortie = io.StringIO()
+        with redirect_stdout(sortie):
+            code = principal(["--demo"])
+        texte = sortie.getvalue()
+        self.assertEqual(code, 0)
+        self.assertIn("démonstration", texte)
+        self.assertIn("terminé", texte)
+
+    def test_une_course_simulee_cree_et_reprend_l_etat(self):
+        """La persistance en action : la première course écrit l'état, la
+        seconde le reprend (le golem n'est plus neuf)."""
+        chemin_etat = self.dossier / "etat.json"
+        sortie1 = io.StringIO()
+        with redirect_stdout(sortie1):
+            code1 = principal([
+                "Écris prague.txt puis clos.", "--modele", "simule",
+                "--etat", str(chemin_etat), "--max-tours", "3",
+            ])
+        self.assertEqual(code1, 0)
+        self.assertTrue(chemin_etat.is_file())
+        self.assertIn("première course", sortie1.getvalue())
+
+        sortie2 = io.StringIO()
+        with redirect_stdout(sortie2):
+            code2 = principal([
+                "Reprends.", "--modele", "simule",
+                "--etat", str(chemin_etat), "--max-tours", "3",
+            ])
+        self.assertEqual(code2, 0)
+        self.assertIn("golem repris", sortie2.getvalue())
+
+    def test_sans_tache_ni_demo_le_cli_s_outille(self):
+        sortie = io.StringIO()
+        with redirect_stdout(sortie):
+            with self.assertRaises(SystemExit):
+                principal([])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

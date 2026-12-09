@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+*.egg-info/
+
+# Environnement : clés API, jamais commit
+.env
+.env.local
+
+# Espace de données privé de l'installation (état, mémoire, conversations,
+# sorties de tâches). Jamais commité : le dépôt public ne contient que le code.
+data/
+etat.json
+
+# OS
+.DS_Store
+Thumbs.db

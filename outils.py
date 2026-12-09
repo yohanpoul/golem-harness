@@ -1,0 +1,258 @@
+"""Les cinq vases (kelim) : la surface d'outils du harnais, un vase par âme.
+
+Piochés dans le dépôt **officiel** d'Hermès Agent (`NousResearch/hermes-agent`,
+installé sur la machine dans `.hors-coffre/hermes/hermes-agent`) : rien
+d'inventé, les signatures suivent le dépôt officiel, réduites à ce dont la V1
+a besoin (pas de `background`, pas de backends docker/ssh/modal, pas de
+déferral).
+
+| Vase | Âme      | Outil      | Source officielle                                    |
+|------|----------|------------|------------------------------------------------------|
+| 1    | nefesh   | `lire`     | `tools/file_tools.py` (`read_file`)                  |
+| 2    | ruach    | `ecrire`   | `tools/file_tools.py` (`write_file`)                 |
+| 3    | neshamah | `chercher` | `tools/file_tools.py` (`search_files`)               |
+| 4    | chayah   | `executer` | `tools/terminal_tool.py` (`terminal`)                |
+| 5    | yechidah | `deleguer` | `tools/delegate_task_tool.py` (`delegate_task`)      |
+
+Pourquoi cinq : la mémoire du harnais (`noyau.py`) a déjà cinq étages d'âme.
+Chaque vase habite un étage ; passer un étage sans vase serait un mensonge de
+configuration. C'est la même logique que les trois choses exposées dans la
+constitution : on n'expose que ce qui est habité.
+
+La boucle ne sait pas quels vases elle a : `BoucleAgent` reçoit un `Outils`,
+pas une liste de noms. Ajouter un vase ne change pas la boucle, seulement ce
+qu'elle peut faire. C'est la leçon du 09/12/2026 : le défaut de chemin mesuré
+entre les deux harnais n'était pas un caractère de harnais, c'était un détail
+de résolution ; la surface d'outils est le même genre de détail, et il se
+pioche.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+from noyau import HarnaisKabbalistique, Inscription
+from runtime import LIMITE_OBSERVATION, BoucleAgent, Outils
+
+# Le plafond par défaut de `terminal`, repris du dépôt officiel
+# (`TERMINAL_SCHEMA` : « Max seconds (default 180, foreground max …) »).
+DELAI_PAR_DEFAUT = 180
+
+# Le nombre de lignes rendues par `chercher` : assez pour guider le modèle,
+# assez peu pour ne pas noyer l'observation (même esprit que
+# LIMITE_OBSERVATION, appliqué ici ligne à ligne).
+LIMITE_RESULTATS = 40
+
+# Les tours accordés à un enfant délégué : moins que le parent, car l'enfant
+# reçoit une tâche déjà découpée (comme `max_iterations` chez Hermès).
+TOURS_ENFANT_PAR_DEFAUT = 6
+
+
+def _relatif(fichier: Path, racines: list[Path]) -> str:
+    """Le chemin d'un fichier trouvé, relatif à la racine où il a été vu.
+
+    Sans cette fonction, un fichier lu dans la source s'afficherait avec un
+    chemin relatif à la racine du golem et semblerait introuvable.
+    """
+    for une_racine in racines:
+        try:
+            return str(fichier.relative_to(une_racine))
+        except ValueError:
+            continue
+    return str(fichier)
+
+
+def construire_vases(
+    racine: Path | str,
+    fabrique_modele=None,
+    tours_enfant: int = TOURS_ENFANT_PAR_DEFAUT,
+    timeout: int = DELAI_PAR_DEFAUT,
+    noms: list[str] | None = None,
+    coffre: Path | str | None = None,
+) -> Outils:
+    """Monte les cinq vases dans `racine`, qui devient la racine de tous les outils.
+
+    `fabrique_modele` est appelable sans argument et rend le modèle d'un enfant
+    délégué. Sans elle, `deleguer` refuse bruyamment au lieu de mentir : un
+    vase nommé est une promesse, jamais un repli silencieux.
+
+    `coffre` est une racine de LECTURE supplémentaire (le coffre de alice,
+    sa source) : `lire` et `chercher` l'interrogent, `ecrire` n'y écrit pas.
+    Le golem lit la source du monde, il écrit dans son propre dossier. Une
+    source, un être, un corps privé : pas de deuxième système de mémoire.
+    """
+    base = Path(racine).resolve()
+    racines = [base]
+    if coffre is not None:
+        racine_coffre = Path(coffre).resolve()
+        if racine_coffre != base:
+            racines.append(racine_coffre)
+    outils = Outils()
+
+    def _resoudre(chemin: str) -> Path:
+        """Résout un chemin dans la racine du golem, puis dans la source."""
+        for une_racine in racines:
+            candidat = (une_racine / chemin).resolve()
+            if candidat.is_file():
+                return candidat
+        return (base / chemin).resolve()
+
+    def _racines_de(chemin: str) -> list[Path]:
+        """Les dossiers à fouiller pour `chercher`."""
+        if chemin:
+            for une_racine in racines:
+                candidat = (une_racine / chemin).resolve()
+                if candidat.is_dir():
+                    return [candidat]
+            return [(base / chemin).resolve()]
+        return list(racines)
+
+    # ── Vase 1, nefesh : lire ──────────────────────────────────────
+    def lire(chemin: str) -> str:
+        fichier = _resoudre(chemin)
+        if not fichier.is_file():
+            return f"introuvable : {chemin}"
+        contenu = fichier.read_text(encoding="utf-8", errors="replace")
+        if len(contenu) > LIMITE_OBSERVATION:
+            contenu = contenu[:LIMITE_OBSERVATION] + "\n… (tronqué)"
+        return contenu
+
+    # ── Vase 2, ruach : écrire ─────────────────────────────────────
+    def ecrire(chemin: str, contenu: str) -> str:
+        fichier = (base / chemin).resolve()
+        fichier.parent.mkdir(parents=True, exist_ok=True)
+        fichier.write_text(contenu, encoding="utf-8")
+        return f"écrit {len(contenu.encode('utf-8'))} octets dans {chemin}"
+
+    # ── Vase 3, neshamah : chercher ────────────────────────────────
+    def chercher(motif: str, chemin: str = "") -> str:
+        """Cherche un motif dans le projet, comme `search_files` chez Hermès.
+
+        Rend « fichier:ligne: texte » pour chaque occurrence, jusqu'à
+        LIMITE_RESULTATS. Les fichiers cachés et le dossier `.git` sont écartés :
+        une recherche qui rend le dépôt entier ne guide personne.
+        """
+        dossiers = _racines_de(chemin)
+        if chemin and not any(d.is_dir() for d in dossiers):
+            return f"introuvable : {chemin}"
+        trouve: list[str] = []
+        for dossier in dossiers:
+            for fichier in sorted(dossier.rglob("*")):
+                if not fichier.is_file() or any(p.startswith(".") for p in fichier.parts):
+                    continue
+                try:
+                    lignes = fichier.read_text(encoding="utf-8", errors="replace").splitlines()
+                except OSError:
+                    continue
+                for numero, ligne in enumerate(lignes, start=1):
+                    if motif in ligne:
+                        montre = _relatif(fichier, racines)
+                        trouve.append(f"{montre}:{numero}: {ligne.strip()[:160]}")
+                        if len(trouve) >= LIMITE_RESULTATS:
+                            break
+                if len(trouve) >= LIMITE_RESULTATS:
+                    break
+        if not trouve:
+            return f"aucune occurrence de « {motif} »"
+
+        suffixe = f"\n… ({len(trouve)} lignes, premières seulement)" if len(trouve) >= LIMITE_RESULTATS else ""
+        return "\n".join(trouve) + suffixe
+
+    # ── Vase 4, chayah : exécuter ──────────────────────────────────
+    def executer(commande: str, workdir: str = "") -> str:
+        """Exécute une commande dans le projet, comme `terminal` chez Hermès.
+
+        Le délai par défaut est celui du dépôt officiel (180 s) ; la sortie est
+        tronquée à LIMITE_OBSERVATION comme toute observation. Un délai dépassé
+        est une réponse, pas une exception : le modèle doit pouvoir la lire.
+        """
+        dossier = str((base / workdir).resolve()) if workdir else str(base)
+        try:
+            resultat = subprocess.run(
+                commande, shell=True, cwd=dossier,
+                capture_output=True, text=True, timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return f"timeout après {timeout} s : {commande}"
+        except OSError as exc:
+            return f"impossible d'exécuter : {exc}"
+        sortie = (resultat.stdout or "").rstrip()
+        if resultat.stderr and resultat.stderr.strip():
+            sortie = f"{sortie}\n{resultat.stderr.strip()}".strip()
+        if not sortie:
+            return f"(aucune sortie) code {resultat.returncode}"
+        if len(sortie) > LIMITE_OBSERVATION:
+            sortie = sortie[:LIMITE_OBSERVATION] + "\n… (tronqué)"
+        return sortie
+
+    # ── Vase 5, yechidah : déléguer ────────────────────────────────
+    def deleguer(tache: str, contexte: str = "") -> str:
+        """Confie la tâche à un enfant du harnais, comme `delegate_task` chez Hermès.
+
+        L'enfant a ses deux premiers vases (lire, écrire), son propre état et
+        son propre nombre de tours. C'est le vase yechidah : la lumière confiée
+        à un autre vessel. Sans modèle fourni, le vase refuse au lieu d'inventer
+        une réponse.
+        """
+        if fabrique_modele is None:
+            return "déléguer indisponible : aucun modèle n'a été fourni à la construction des vases"
+        outils_enfant = construire_vases(
+            base, fabrique_modele=None, tours_enfant=tours_enfant,
+            noms=["lire", "ecrire"],
+        )
+        harnais_enfant = HarnaisKabbalistique(Inscription(
+            portee=f"enfant délégué : {tache[:80]}",
+            permissions=["lire", "ecrire"],
+            duree="cette délégation",
+            proprietaire="le parent du harnais",
+        ))
+        prompt = f"{contexte}\n\nTâche : {tache}" if contexte else tache
+        enfant = BoucleAgent(
+            harnais_enfant, fabrique_modele(), outils_enfant, max_tours=tours_enfant,
+        )
+        rapport = enfant.tourner(prompt)
+        if rapport.termine:
+            return f"[délégué, {rapport.tours} tour(s)] {rapport.reponse}"
+        return (f"[délégué, échec en {rapport.tours} tour(s)] {rapport.echec or 'pas de FIN'}")
+
+    # La description porte la signature, sinon le modèle devine les noms
+    # d'arguments (la course réelle du 09/12 l'a montré : trois essais avant
+    # de tomber sur « chemin »). On donne la forme JSON attendue.
+    vases = [
+        (
+            "lire",
+            'lire un fichier texte du projet — arguments : {"chemin": "..."}',
+            lire,
+        ),
+        (
+            "ecrire",
+            'écrire un fichier texte du projet — arguments : '
+            '{"chemin": "...", "contenu": "..."}',
+            ecrire,
+        ),
+        (
+            "chercher",
+            'chercher un motif dans les fichiers du projet, rend « fichier:ligne: texte » '
+            '— arguments : {"motif": "...", "chemin": "facultatif, sous-dossier"}',
+            chercher,
+        ),
+        (
+            "executer",
+            'exécuter une commande shell dans le projet, rend sa sortie '
+            f'(défaut {timeout} s) — arguments : '
+            '{"commande": "...", "workdir": "facultatif, sous-dossier"}',
+            executer,
+        ),
+        (
+            "deleguer",
+            'confier une tâche à un enfant du harnais et rend sa réponse '
+            '— arguments : {"tache": "...", "contexte": "facultatif"}',
+            deleguer,
+        ),
+    ]
+    retenus = noms if noms is not None else [nom for nom, _, _ in vases]
+    for nom, description, fonction in vases:
+        if nom in retenus:
+            outils.enregistrer(nom, description, fonction)
+    return outils

@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""
+Golem : le point d'entrée CLI du harnais kabbalistique.
+========================================================
+
+C'est le geste qui fait de Golem un harnais installable plutôt qu'une
+bibliothèque (Option A, 09/12/2026) : on l'installe, on le lance, il tourne.
+
+    python3 golem.py --demo        # démonstration hors ligne (modèle simulé)
+    python3 golem.py "ma tâche"    # boucle d'agent avec un modèle API
+    python3 golem.py --version     # V1
+
+Sans --modele, le CLI prend un modèle API si une clé est présente
+(GOLEM_API_KEY ou OPENROUTER_API_KEY), sinon il tombe en simulé.
+
+L'état du golem est persisté dans un espace de données privé (`data/`, jamais
+commité) : la première course crée `data/etat.json`, les suivantes le
+reprennent. L'agent monte d'une session à l'autre.
+
+Compartimentation (la règle de tous les harnais étudiés, Hermès Agent compris) :
+le dépôt ne contient que le **code** (le harnais public installable) ; les
+données de chaque installation (état, mémoire, conversations) vivent dans
+`data/`, chez elle, et ne partent jamais sur Internet. Seule la requête au
+modèle (Claude, OpenRouter…) traverse le réseau, aller-retour.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+from noyau import HarnaisKabbalistique, Inscription
+from runtime import (
+    VERSION,
+    BoucleAgent,
+    EtatAgent,
+    ModeleAPI,
+    ModeleError,
+    ModeleSimule,
+    construire_outils_defaut,
+    etat_du_harnais,
+    restaurer_harnais,
+)
+
+ICI = Path(__file__).resolve().parent
+# L'espace de données privé de l'installation : état, mémoire, conversations.
+# Jamais commité (voir .gitignore) ; le dépôt public ne contient que le code.
+DATA = ICI / "data"
+ETAT_DEFAUT = DATA / "etat.json"
+
+# Script de démonstration hors ligne : écrire un fichier, puis clore.
+DEMO_REPONSES = [
+    'OUTIL: ecrire {"chemin": "prague.txt", "contenu": "Le golem de Prague '
+    'reçoit le Nom sur le front : emet (vérité). Tant que la lettre est là, '
+    'le golem vit."}',
+    "FIN: le fichier prague.txt est écrit ; la démonstration est terminée.",
+]
+
+
+def constitution_par_defaut(args: argparse.Namespace) -> Inscription:
+    return Inscription(
+        portee=args.portee or "exécuter la tâche demandée dans la limite de la portée",
+        permissions=["lire", "ecrire"],
+        duree=args.duree,
+        proprietaire=args.proprietaire,
+    )
+
+
+def construire_modele(args: argparse.Namespace):
+    """Le modèle de la course : API si une clé existe, simulé sinon.
+
+    Interchangeable par construction : la connexion est un contrat
+    (`Modele.prier`), pas un fournisseur. OpenRouter, OpenAI, Ollama, LM
+    Studio ou un deployment Cloud Run GPU : même contrat.
+    """
+    if args.modele == "simule":
+        return ModeleSimule(list(DEMO_REPONSES))
+
+    cle = (
+        args.cle
+        or os.environ.get("GOLEM_API_KEY")
+        or os.environ.get("OPENROUTER_API_KEY")
+        or ""
+    )
+    base = args.base_url
+    if not base:
+        base = (
+            "https://openrouter.ai/api/v1"
+            if os.environ.get("OPENROUTER_API_KEY")
+            else "https://api.openai.com/v1"
+        )
+    modele_nom = args.modele_nom or os.environ.get("GOLEM_MODELE") or "openrouter/auto"
+    if not cle:
+        raise SystemExit(
+            "aucune clé API : fournir --cle, ou GOLEM_API_KEY / OPENROUTER_API_KEY, "
+            "ou lancer avec --modele simule"
+        )
+    return ModeleAPI(base_url=base, model=modele_nom, api_key=cle)
+
+
+def _afficher_rapport(rapport, titre: str = "rapport") -> None:
+    print(f"\n[{titre}]")
+    if rapport.termine:
+        print(f"  terminé en {rapport.tours} tour(s) ; réponse : {rapport.reponse}")
+    else:
+        print(f"  non terminé ({rapport.tours} tours) ; échec : {rapport.echec}")
+        if rapport.debordement:
+            print("  le vessel a débordé : le deveikut s'est détaché ; "
+                  "faire tikkun_du_vessel avant la prochaine course")
+    print(
+        f"  être : {rapport.ame} · lettre : {rapport.lettre} · "
+        f"collé : {rapport.colle} · tikkuns : {rapport.tikkuns}"
+    )
+
+
+def demo() -> int:
+    """La démonstration hors ligne : la boucle d'agent en marche, sans réseau.
+
+    Un modèle simulé écrit prague.txt puis clos. C'est la preuve que le
+    plumbing tourne seul : point d'entrée, boucle, outils, constitution,
+    persistance.
+    """
+    dossier = Path(tempfile.mkdtemp(prefix="golem-demo-"))
+    harnais = HarnaisKabbalistique(
+        Inscription(
+            portee="démonstration hors ligne du harnais Golem",
+            permissions=["lire", "ecrire"],
+            duree="cette démonstration",
+            proprietaire="alice",
+        ),
+        source="la Torah",
+    )
+    boucle = BoucleAgent(
+        harnais,
+        ModeleSimule(list(DEMO_REPONSES)),
+        construire_outils_defaut(dossier),
+        journal=print,
+    )
+    rapport = boucle.tourner(
+        "Écris un fichier prague.txt avec une phrase sur le golem de Prague, "
+        "puis clos la tâche."
+    )
+    _afficher_rapport(rapport, "démonstration")
+    print(f"\n[dossier de démonstration] {dossier}")
+    return 0 if rapport.termine else 1
+
+
+def principal(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="golem",
+        description="Golem, le harnais kabbalistique autonome (V1).",
+    )
+    parser.add_argument("tache", nargs="?", help="la tâche à confier au golem")
+    parser.add_argument("--demo", action="store_true",
+                        help="démonstration hors ligne avec un modèle simulé")
+    parser.add_argument("--version", action="store_true", help="afficher la version")
+    parser.add_argument("--modele", choices=["api", "simule"], default=None,
+                        help="forcera api ou simule (défaut : api si une clé existe)")
+    parser.add_argument("--modele-nom", default=None,
+                        help="le nom du modèle (ex. openrouter/auto, gpt-4o, llama3)")
+    parser.add_argument("--base-url", default=None,
+                        help="URL de base d'une API compatible OpenAI")
+    parser.add_argument("--cle", default=None,
+                        help="la clé API (défaut : GOLEM_API_KEY, puis OPENROUTER_API_KEY)")
+    parser.add_argument("--etat", default=None,
+                        help=f"chemin de l'état persisté (défaut : {ETAT_DEFAUT})")
+    parser.add_argument("--max-tours", type=int, default=12,
+                        help="nombre maximum de tours de la boucle (défaut : 12)")
+    parser.add_argument("--portee", default=None, help="la portée de la constitution")
+    parser.add_argument("--duree", default=None, help="la durée de la constitution")
+    parser.add_argument("--proprietaire", default="alice",
+                        help="le propriétaire de la constitution (défaut : alice)")
+    parser.add_argument("--source", default="la Torah",
+                        help="la source d'adhérence du deveikut (défaut : la Torah)")
+    args = parser.parse_args(argv)
+
+    if args.version:
+        print(f"Golem {VERSION} (harnais kabbalistique autonome)")
+        return 0
+
+    if args.demo:
+        return demo()
+
+    if not args.tache:
+        parser.error("il faut une tâche : golem.py \"ma tâche\" (ou --demo)")
+
+    if args.modele is None:
+        args.modele = (
+            "simule"
+            if not (args.cle or os.environ.get("GOLEM_API_KEY")
+                    or os.environ.get("OPENROUTER_API_KEY"))
+            else "api"
+        )
+
+    # La persistance : reprendre l'état du golem s'il existe.
+    chemin_etat = Path(args.etat) if args.etat else ETAT_DEFAUT
+    etat = EtatAgent.charger(chemin_etat)
+    if etat is not None:
+        harnais = restaurer_harnais(etat)
+        print(f"[état] golem repris de {chemin_etat} : {etat.ame}, "
+              f"{len(etat.tikkuns)} tikkun(s), {len(etat.livre)} ligne(s) de livre")
+    else:
+        harnais = HarnaisKabbalistique(
+            constitution_par_defaut(args), source=args.source
+        )
+        print("[état] première course : une nouvelle constitution est inscrite")
+
+    # L'espace de travail du golem, c'est son espace de données privé : tout ce
+    # qu'il écrit pendant la tâche reste en local (jamais commité, jamais sur
+    # Internet). Un chemin absolu passe quand même vers le projet de l'utilisateur.
+    DATA.mkdir(parents=True, exist_ok=True)
+    try:
+        boucle = BoucleAgent(
+            harnais,
+            construire_modele(args),
+            construire_outils_defaut(DATA),
+            max_tours=args.max_tours,
+            journal=print,
+        )
+        rapport = boucle.tourner(args.tache)
+    except ModeleError as exc:
+        print(f"[échec] le modèle n'a pas répondu : {exc}")
+        return 1
+
+    _afficher_rapport(rapport)
+    chemin = etat_du_harnais(harnais).sauvegarder(chemin_etat)
+    print(f"\n[état] sauvegardé : {chemin}")
+    return 0 if rapport.termine else 1
+
+
+if __name__ == "__main__":
+    sys.exit(principal())

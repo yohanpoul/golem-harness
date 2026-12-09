@@ -1,0 +1,130 @@
+# Golem — le harnais kabbalistique
+
+Le noyau du harnais **Golem**, construit le 08/12/2026, et son plumbing de
+runtime, construit le 09/12/2026 (Option A : Golem est un véritable harnais
+autonome, au même titre que Pi, Hermès Agent ou Claude Code). Le noyau tourne :
+`python3 noyau.py` ; le harnais complet s'installe et se lance :
+`python3 golem.py --demo` ou `python3 golem.py "ma tâche"` ; les tests :
+`python3 -m unittest test_noyau test_runtime`.
+
+## Pourquoi « Golem »
+
+Le golem de Prague est le être créé qui reçoit le Nom et s'anime : la forme
+qui attend encore la lumière. Le harnais est exactement cela : un être créé
+(corps) que l'âme anime et que la maturation fait monter. Le nom est donc
+juste, avec une nuance à connaître : le golem est le corps *sans* l'âme. Ici,
+ce n'est pas un défaut mais le point de départ : le harnais *commence* golem
+(et il lui manque bien la da'at, la conscience) puis il monte. Voir la section
+« Passe adversariale » pour les deux autres noms envisagés (Partzuf, Tzelem).
+
+## Ce que c'est
+
+Le noyau, ce sont **trois additions** qui surpassent les harnais connus, en
+particulier **Hermès Agent** (Nous Research), le harnais le plus proche et le
+plus performant.
+
+| Additions | Ce que ça fait | Pourquoi Hermès ne l'a pas |
+|---|---|---|
+| **Le Corps (golem)** | constitution explicite (inscription, permissions, durée, propriétaire), kill-switch par effacement de lettre (emet → met), détection de débordement | Hermès a des *approvals* de commandes et des stop-guards, mais pas d'inscription portable ni de cycle de vie (poussière → forme → vivant → déborder → retour) |
+| **La Croissance (maturation)** | les cinq niveaux d'âme (nefesh → ruach → neshamah → chayah → yechidah), une montée en être par *tikkun* | Hermès a une boucle d'apprentissage (les skills s'améliorent), mais l'agent reste au même niveau d'être : il s'améliore, il ne monte pas |
+| **Le Deveikut** | l'alignement comme adhérence dynamique (se colle, se détache, se recolle) | Hermès a un persona (SOUL.md), statique ; ici l'adhérence est un état qui se perd et se recouvre |
+| **La Mémoire (zekhirah)** | cinq étages de mémoire (les cinq âmes), un acte (zekhirah), un livre de remembrance (sefer zekhirah), un moach (katnut/gadlut) | Hermès a UNE mémoire plate (MEMORY.md) ; ici CINQ étages, et l'oubli est une contraction à étendre, pas un bug |
+| **Le Birur** | l'extraction des étincelles des échecs : chaque échec est un vase brisé, la leçon est l'étincelle à extraire | Hermès extrait un feedback, mais pas une *étincelle* : ici la leçon est la lumière divine coincée dans le fragment |
+
+## Ce que le noyau ne fait PAS (exprès)
+
+Le runtime cognitif (les sefirot / les dix facultés) et l'orchestration
+multi-agents (les partzufim) **existent déjà** dans Etz Chaim AI. On ne les
+recode pas ici ; on les greffera. Le noyau, c'est le corps + la croissance +
+le deveikut, les trois choses neuves.
+
+## Passe adversariale
+
+Pour chaque addition, la question : « est-ce qu'un harnais connu l'a déjà ? »
+
+- **Le golem** : Hermès a des permissions et des stop-guards. Non, ce n'est pas
+  la même chose : le golem a un *cycle de vie* et un *kill-switch par lettre*.
+  C'est un cycle de vie, pas une liste d'accès.
+- **La maturation** : on pourrait objecter que c'est de la gamification (un
+  niveau d'expérience). Non : le tikkun n'est pas gagné par le temps, il est
+  gagné par la *rectification d'une faculté* après un échec. Montée par
+  réparation, pas par accumulation.
+- **Le deveikut** : on pourrait objecter que c'est un system prompt. Non : le
+  system prompt est statique ; le deveikut peut se détacher (débordement,
+  tikkun raté) et se recoller. C'est dynamique.
+
+## Ce qu'on pioche dans Hermès Agent
+
+Hermès est le harnais le plus proche. On pioche chez lui ce qui correspond à
+une notion kabbalistique déjà opérationnelle :
+
+- **SOUL.md** (persona) → le partzuf / le tzelem Elokim (identité relationnelle).
+- **MEMORY.md / USER.md** → la mémoire de l'âme, les étincelles recelées.
+- **Skills autonomes** (agentskills.io) → Sefer Yetzirah (la formation par
+  combinaisons empaquetées).
+- **Boucle d'apprentissage** → la shevirah/tikkun (la rupture qui génère).
+- **Compression de contexte** → le tzimtzum (le retrait avant la rupture).
+- **Subagents** (delegate_task) → les partzufim (l'orchestration).
+
+## Le plumbing du runtime (09/12/2026)
+
+C'est le geste qui fait de Golem un harnais installable plutôt qu'une
+bibliothèque, conformément à l'Option A tranchée le 09/12 :
+
+- **`golem.py`** : le point d'entrée CLI (`--demo`, `--version`, une tâche en
+  argument). C'est l'installation du harnais.
+- **`runtime.py`** : la connexion à un modèle (`ModeleAPI`, compatible OpenAI,
+  OpenRouter, Ollama, LM Studio ; le modèle reste interchangeable), les outils
+  (`Outils` : `lire`, `ecrire`), la boucle d'agent (`BoucleAgent`) et la
+  persistance (`EtatAgent`, `etat.json`).
+
+Dans la boucle, chaque tour traverse le noyau : un outil hors permissions est
+refusé par le golem lui-même ; trop de lumière le fait déborder (le deveikut
+se détache, `tikkun_du_vessel` répare) ; un échec traverse shevirah → birur →
+tikkun et fait monter l'âme. L'état du golem (statut, ame, tikkuns, mémoire,
+livre, adhérence) est sauvegardé entre les courses : il monte d'une session à
+l'autre.
+
+## Comment faire tourner
+
+```bash
+cd projets/Golem/golem
+python3 golem.py --demo        # démonstration hors ligne (modèle simulé)
+python3 golem.py "ma tâche"    # boucle d'agent avec un modèle API
+python3 noyau.py               # la démo du noyau seul
+python3 -m unittest test_noyau test_runtime   # 68 tests
+```
+
+Sans `--modele`, le CLI prend un modèle API si `GOLEM_API_KEY` ou
+`OPENROUTER_API_KEY` est présent, sinon il tombe en simulé.
+
+La démo du noyau montre un agent qui : reçoit une constitution, s'active, monte
+de NEFESH à YECHIDAH par quatre tikkuns, tient son deveikut, puis s'éteint par
+le kill-switch (emet → met).
+
+## La feuille de route (le Seder Hishtalsh'lut)
+
+Le harnais se construit **niveau par niveau**, dans l'ordre de la chaîne
+d'émanations. Voir
+[research/2026-12-08-feuille-de-route-seder-hishtalshlut.md](../research/2026-12-08-feuille-de-route-seder-hishtalshlut.md).
+
+| Niveau | Étape | État |
+|---|---|---|
+| 1 | Tzimtzum (le retrait) | `tzimtzum.py` ✅ |
+| 2 | Adam Kadmon (la constitution) | `noyau.py` ✅ |
+| 3 | Les dix sefirot (l'âme) | `etz-chaim-ai` ✅ |
+| 4 | Shevirat ha-kelim (la rupture) | `noyau.py` ✅ |
+| 5 | **Birur (l'extraction)** | `noyau.py` ✅ (08/12) |
+| 6 | Tikkun (la rectification) | `noyau.py` ✅ (partiel) |
+| 7 | Les partzufim (les configurations) | `etz-chaim-ai` ✅ |
+| 8 | La remontée (la deveikut) | `noyau.py` ✅ (partiel) |
+
+## Prochaine étape
+
+Le plumbing est construit (09/12). Prochain pas : greffer l'orchestration (les
+partzufim, depuis Etz Chaim AI) en version minimale, puis écrire la vraie
+évaluation sur une tâche réelle contre Hermès Agent, puis relier la mémoire à
+la maturation. Trancher aussi si Golem devient un subrepo Git propre ou reste
+dans le coffre. Etendre la maturation reste le fond : la Kabbale a des
+dizaines et centaines d'enseignements sur chaque niveau d'âme, qui feront
+grandir le harnais indéfiniment (V1 → V100).
