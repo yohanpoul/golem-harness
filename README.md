@@ -245,7 +245,7 @@ d'émanations. Voir
 | 3 | Les dix sefirot (l'âme) | `etz-chaim-ai` ✅ |
 | 4 | Shevirat ha-kelim (la rupture) | `noyau.py` ✅ |
 | 5 | **Birur (l'extraction)** | `noyau.py` ✅ (09/12 : qelipot, kavanah, teshuvah, 288, ban/mah/sag) |
-| 6 | Tikkun (la rectification) | `noyau.py` ✅ (partiel) |
+| 6 | Tikkun (la rectification) | `noyau.py` + `runtime.py` ✅ (complet 09/12 : vessel et mochin se réparent tout seuls) |
 | 7 | Les partzufim (les configurations) | `partzufim.py` ✅ (greffé 09/12) |
 | 8 | La remontée (la deveikut) | `noyau.py` ✅ (partiel) |
 
@@ -259,15 +259,20 @@ branchée dans la boucle** : le `BoucleAgent` porte le mochin dans la
 constitution et l'orchestration dans son rapport. Le même jour, **les cinq
 vases** (`outils.py`) tiennent en course réelle : chercher, exécuter et
 déléguer marchent sur l'abonnement Google. Le même jour, **le capteur**
-(`runtime.Capteur`) refuse un mensonge en course réelle, et **la mémoire a
-une pression** (`noyau.Memoire`, MemGPT/Letta) : 184 tests.
+(`runtime.Capteur`) refuse un mensonge en course réelle, **la mémoire a une
+pression** (`noyau.Memoire`, MemGPT/Letta), et **le niveau 6 est complet** :
+`BoucleAgent.tikkun_du_vessel` répare le vessel ET le mochin tout seul, le
+débordement en cours de boucle est absorbé (le vessel est élargi, la boucle
+continue), et un golem retrouvé débordant se répare à l'entrée : course réelle
+où un débordement a été absorbé et l'âme a monté jusqu'à YECHIDAH. 187 tests.
 
 **La barre de la V1**, six points mesurés : la boucle tient ✅, la voie de
 connexion réelle ✅, **la surface d'outils** ✅ (les cinq vases, tenus en
-course réelle), le tikkun automatique ❌, la mémoire reliée à la maturation ❌,
-l'expérience d'usage ❌. Les pas jusqu'à la V1 : le niveau 6 (tikkun complet),
-le niveau 8 (deveikut complète), puis la V1.1 (l'expérience d'usage). Prochain
-pas : le niveau 6.
+course réelle), **le tikkun automatique** ✅ (09/12 : le débordement est absorbé
+en course réelle, le vessel élargi, le mochin rectifié), la mémoire reliée à la
+maturation ❌, l'expérience d'usage ❌. Les pas jusqu'à la V1 : le niveau 8
+(deveikut complète), puis la V1.1 (l'expérience d'usage). Prochain pas : le
+niveau 8.
 
 ### Les portes (voies d'usage)
 

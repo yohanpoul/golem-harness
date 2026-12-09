@@ -227,25 +227,61 @@ class TestBoucleAgent(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             boucle.tourner("Clos.")
 
-    def test_le_debordement_detache_le_deveikut(self):
-        """Trop de lumière pour le vessel : le deveikut se détache, la boucle
-        s'arrête, le golem est DEBORDANT."""
+    def test_le_debordement_est_absorbe_par_un_tikkun(self):
+        """Trop de lumière pour le vessel : le deveikut se détache, puis le
+        tikkun le recolle tout seul, élargit le vessel, et la boucle continue
+        (niveau 6 : le vessel se répare sans geste manuel)."""
         harnais = _harnais()
         boucle = self._boucle(harnais, ["FIN: clos"], seuil_debordement=5)
         rapport = boucle.tourner("Clos.")
-        self.assertFalse(rapport.termine)
-        self.assertTrue(rapport.debordement)
-        self.assertFalse(rapport.colle)
-        self.assertEqual(harnais.golem.statut, StatutGolem.DEBORDANT)
+        self.assertTrue(rapport.termine)  # la boucle a continué
+        self.assertTrue(rapport.debordement)  # le signal reste visible
+        self.assertTrue(rapport.colle)  # le deveikut s'est recollé
+        self.assertEqual(harnais.golem.statut, StatutGolem.VIVANT)
+        self.assertGreaterEqual(len(harnais.maturation.historique()), 1)
+        self.assertGreater(boucle.seuil_debordement, 5)  # le vessel élargi
+
+    def test_le_vessel_debordant_se_repare_avant_la_mission(self):
+        """Un golem retrouvé DEBORDANT ne bloque plus la mission : il se
+        répare tout seul à l'entrée de la boucle."""
+        harnais = _harnais()
+        harnais.golem.statut = StatutGolem.DEBORDANT
+        boucle = self._boucle(harnais, ["FIN: clos"])
+        rapport = boucle.tourner("Clos.")
+        self.assertTrue(rapport.termine)
+        self.assertEqual(harnais.golem.statut, StatutGolem.VIVANT)
+        self.assertGreaterEqual(len(harnais.maturation.historique()), 1)
+
+    def test_le_retour_a_la_poussiere_rest_e_mmanuel(self):
+        """Le retour à la poussière (met) reste un geste : la boucle refuse
+        de tourner tant qu'on ne l'a pas réactivé."""
+        harnais = _harnais()
+        harnais.golem.desactiver()
+        boucle = self._boucle(harnais, ["FIN: clos"])
+        with self.assertRaises(RuntimeError):
+            boucle.tourner("Clos.")
 
     def test_le_tikkun_du_vessel_repare_et_recollle(self):
         harnais = _harnais()
         boucle = self._boucle(harnais, ["FIN: clos"], seuil_debordement=5)
-        boucle.tourner("Clos.")
         boucle.tikkun_du_vessel()
         self.assertTrue(harnais.deveikut.est_colle())
         self.assertEqual(harnais.golem.statut, StatutGolem.VIVANT)
-        self.assertEqual(harnais.maturation.niveau.name, "RUACH")  # un tikkun
+        self.assertGreaterEqual(len(harnais.maturation.historique()), 1)
+
+    def test_le_tikkun_repare_aussi_le_mochin_limitant(self):
+        """Le tikkun nomme son réactif limitant : quand le zivvug n'est pas
+        actif, le partzuf faible (abba ou imma) est rectifié aussi."""
+        harnais = _harnais()
+        boucle = self._boucle(harnais, ["FIN: clos"])
+        boucle.tikkun_du_vessel()
+        historique = harnais.maturation.historique()
+        facultes = [entree[1] for entree in historique]
+        self.assertIn("gevurah", facultes)
+        self.assertTrue(
+            any(f in ("abba", "imma") for f in facultes),
+            f"aucun tikkun du mochin limitant : {facultes}",
+        )
 
     def test_l_echec_du_modele_traverse_shevirah_birur_tikkun(self):
         """Le modèle en erreur ne tue pas la boucle : il brise un vase, le
@@ -327,9 +363,9 @@ class TestOrchestrationDansLaBoucle(unittest.TestCase):
             constitution,
         )
 
-    def test_le_debordement_raporte_aussi_l_orchestration(self):
-        """Même en débordant, le rapport rend la configuration : l'agent qui
-        déborde dit dans quel être il était."""
+    def test_le_debordement_absorbe_raporte_aussi_l_orchestration(self):
+        """Même après un débordement absorbé, le rapport rend la configuration :
+        l'agent qui déborde dit dans quel être il était."""
         harnais = _harnais()
         boucle = self._boucle(harnais, ["FIN: clos"], seuil_debordement=5)
         rapport = boucle.tourner("Clos.")

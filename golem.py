@@ -394,6 +394,10 @@ def principal(argv: list[str] | None = None) -> int:
                         help=f"chemin de l'état persisté (défaut : {ETAT_DEFAUT})")
     parser.add_argument("--max-tours", type=int, default=12,
                         help="nombre maximum de tours de la boucle (défaut : 12)")
+    parser.add_argument("--seuil-debordement", type=int, default=20000,
+                        help="lumière que le vessel tient avant de déborder "
+                             "(défaut : 20000 ; un seuil minuscule prouve que "
+                             "le débordement est absorbé par un tikkun)")
     parser.add_argument("--portee", default=None, help="la portée de la constitution")
     parser.add_argument("--duree", default=None, help="la durée de la constitution")
     parser.add_argument("--proprietaire", default="alice",
@@ -477,6 +481,7 @@ def principal(argv: list[str] | None = None) -> int:
             max_tours=args.max_tours,
             journal=print,
             capteur=Capteur(dossier_course),
+            seuil_debordement=args.seuil_debordement,
         )
         rapport = boucle.tourner(args.tache)
     except ModeleError as exc:

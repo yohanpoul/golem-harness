@@ -496,6 +496,7 @@ class BoucleAgent:
         self._journal = journal
         self.capteur = capteur if capteur is not None else Capteur()
         self._observations: list[str] = []
+        self._debordements = 0  # les débordements absorbés par un tikkun
 
     # ── Le prompt de la constitution ──────────────────────────────
 
@@ -533,10 +534,9 @@ class BoucleAgent:
                 "réactiver avant de tourner"
             )
         if golem.statut == StatutGolem.DEBORDANT:
-            raise RuntimeError(
-                "le golem déborde : faire le tikkun du vessel "
-                "(BoucleAgent.tikkun_du_vessel) avant de tourner"
-            )
+            # Niveau 6 : le vessel se répare tout seul, avant la mission.
+            self._journaler("[entrée] vessel débordant : tikkun automatique")
+            self.tikkun_du_vessel()
         if golem.statut == StatutGolem.FORME:
             golem.activer()  # la mission est le Nom qui active le golem
 
@@ -561,9 +561,15 @@ class BoucleAgent:
                     f"{self.seuil_debordement} ; le deveikut se détache"
                 )
                 self.harnais.deveikut.se_detache()
-                return self._rapport(
-                    termine=False, reponse=None, tours=tour,
-                    debordement=True, echec="débordement : trop de lumière pour le vessel",
+                self._debordements += 1
+                # Niveau 6 : le vessel se répare tout seul, et le tikkun
+                # élargit le vessel pour tenir la lumière du tour suivant.
+                # La boucle absorbe le débordement au lieu de s'arrêter.
+                self.tikkun_du_vessel()
+                self.seuil_debordement = int(self.seuil_debordement * 1.5)
+                self._journaler(
+                    f"[tour {tour}] débordement absorbé : vessel élargi à "
+                    f"{self.seuil_debordement}, vessel et mochin rectifiés"
                 )
 
             if reponse.startswith("FIN:"):
@@ -616,17 +622,26 @@ class BoucleAgent:
         return self._echouer(tour, f"capteur : {motifs}", "yesod")
 
     def tikkun_du_vessel(self) -> None:
-        """Le tikkun du vessel : après un débordement, rectifier, recoller.
+        """Le tikkun complet (niveau 6) : le vessel ET le mochin se réparent.
 
         La shevirah du golem lui-même : l'échec brise, le birur extrait la
         leçon, le tikkun fait monter l'âme, le deveikut se recolle, et le
-        golem retrouve son statut VIVANT.
+        golem retrouve son statut VIVANT. Puis le mochin se répare : le
+        zivvug nomme son réactif limitant (la partie faible d'Abba ou d'Imma)
+        et le tikkun le rectifie, pour que Zeir Anpin reçoive ses mo'in.
         """
         self.harnais.rectifier(
             "débordement : trop de lumière pour le vessel", "gevurah"
         )
         self.harnais.deveikut.se_recolle()
         self.harnais.golem.statut = StatutGolem.VIVANT
+        verdict = self.harnais.orchestrer()["zivvug"]
+        if verdict.etat != "actif" and verdict.limitant:
+            self.harnais.rectifier(
+                f"zivvug {verdict.etat} : le partzuf limitant "
+                f"({verdict.limitant}) coupe les mo'in de Zeir Anpin",
+                verdict.limitant,
+            )
 
     # ── Intérieurs ────────────────────────────────────────────────
 
@@ -676,7 +691,7 @@ class BoucleAgent:
             lettre=self.harnais.golem.lettre(),
             colle=self.harnais.deveikut.est_colle(),
             tikkuns=len(self.harnais.maturation.historique()),
-            debordement=debordement,
+            debordement=debordement or self._debordements > 0,
             echec=echec,
             orchestration={
                 "mochin_zeir_anpin": orch["mochin_zeir_anpin"],
