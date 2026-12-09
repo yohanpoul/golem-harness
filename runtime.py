@@ -212,8 +212,20 @@ def construire_outils_defaut(racine: Path) -> Outils:
         fichier.write_text(contenu, encoding="utf-8")
         return f"écrit {len(contenu.encode('utf-8'))} octets dans {chemin}"
 
-    outils.enregistrer("lire", "lire un fichier texte du projet", lire)
-    outils.enregistrer("ecrire", "écrire un fichier texte du projet", ecrire)
+    # La description porte la signature, sinon le modèle devine les noms
+    # d'arguments (la course réelle du 09/12 l'a montré : trois essais avant
+    # de tomber sur « chemin »). On donne la forme JSON attendue.
+    outils.enregistrer(
+        "lire",
+        'lire un fichier texte du projet — arguments : {"chemin": "..."}',
+        lire,
+    )
+    outils.enregistrer(
+        "ecrire",
+        'écrire un fichier texte du projet — arguments : '
+        '{"chemin": "...", "contenu": "..."}',
+        ecrire,
+    )
     return outils
 
 
