@@ -224,7 +224,7 @@ bash install.sh [dossier]      # défaut : ~/Golem ; pose le code et data/, puis
 Une fois le dépôt public, la même installation tient en une ligne :
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<dépôt>/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/yohanpoul/golem-harness/main/install.sh | bash
 ```
 
 Ensuite, dans ton installation :
