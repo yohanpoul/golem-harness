@@ -376,7 +376,16 @@ def principal(argv: list[str] | None = None) -> int:
                         help="le propriétaire de la constitution (défaut : alice)")
     parser.add_argument("--source", default="la Torah",
                         help="la source d'adhérence du deveikut (défaut : la Torah)")
+    parser.add_argument("--dossier", default=None,
+                        help="le dossier de la course : l'état et les outils y vivent. "
+                             "Sans lui, le dossier privé du dépôt (data/).")
     args = parser.parse_args(argv)
+
+    # Le dossier de la course, unique racine de tout ce que le golem lit ou écrit.
+    # Sans --dossier, c'est le dossier privé du dépôt. Mesuré le 09/12/2026 : sans
+    # cette option, une tâche lancée depuis un dossier de protocole écrivait ses
+    # fichiers à la racine du dépôt (data/data/tikkun.md).
+    dossier_course = Path(args.dossier).expanduser() if args.dossier else DATA
 
     if args.version:
         print(f"Golem {VERSION} (harnais kabbalistique autonome)")
@@ -390,7 +399,7 @@ def principal(argv: list[str] | None = None) -> int:
         return demo()
 
     if args.install:
-        dossier = installer(DATA, constitution_par_defaut(args))
+        dossier = installer(dossier_course, constitution_par_defaut(args))
         print(f"[installation] dossier dédié posé : {dossier}")
         for chemin in sorted(dossier.rglob("*")):
             if chemin.is_file():
@@ -406,7 +415,7 @@ def principal(argv: list[str] | None = None) -> int:
         args.modele = "api" if args.fournisseur or _secret_present(args) else "simule"
 
     # La persistance : reprendre l'état du golem s'il existe.
-    chemin_etat = Path(args.etat) if args.etat else ETAT_DEFAUT
+    chemin_etat = Path(args.etat) if args.etat else dossier_course / "etat.json"
     etat = EtatAgent.charger(chemin_etat)
     if etat is not None:
         harnais = restaurer_harnais(etat)
@@ -422,12 +431,12 @@ def principal(argv: list[str] | None = None) -> int:
     # qu'il écrit pendant la tâche reste en local (jamais commité, jamais sur
     # Internet). Un chemin absolu passe quand même vers le projet de l'utilisateur.
     # La première course pose au passage tout le dossier dédié (plug and play).
-    installer(DATA, constitution_par_defaut(args))
+    installer(dossier_course, constitution_par_defaut(args))
     try:
         boucle = BoucleAgent(
             harnais,
             construire_modele(args),
-            construire_outils_defaut(DATA),
+            construire_outils_defaut(dossier_course),
             max_tours=args.max_tours,
             journal=print,
         )
