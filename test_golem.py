@@ -96,7 +96,7 @@ class TestInstallation(unittest.TestCase):
             _lire(self.dossier / "constitution.json"))
         self.assertEqual(constitution, CONSTITUTION_PAR_DEFAUT)
         self.assertEqual(constitution["permissions"], ["lire", "ecrire"])
-        self.assertEqual(constitution["proprietaire"], "alice")
+        self.assertTrue(constitution["proprietaire"])
 
     def teste_respecte_une_constitution_fournie(self):
         inscription = Inscription(

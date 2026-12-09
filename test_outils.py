@@ -30,7 +30,7 @@ class TestCinqVases(unittest.TestCase):
         return construire_vases(self.dossier, **mots)
 
     def test_le_coffre_est_une_source_de_lecture(self):
-        """Le coffre de alice : lu par lire et chercher, jamais écrit par le golem.
+        """Le coffre : lu par lire et chercher, jamais écrit par le golem.
 
         Une source, un être, un corps privé : le golem lit la source du monde,
         il écrit dans son propre dossier. Pas de deuxième système de mémoire.

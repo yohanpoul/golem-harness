@@ -848,7 +848,7 @@ def _demo() -> None:
         portee="traduire un chapitre de l'Elucidarius et le rendre testable",
         permissions=["lire", "ecrire", "traduire", "tester"],
         duree="cette session",
-        proprietaire="alice",
+        proprietaire="démo",
     )
     harnais = HarnaisKabbalistique(inscription, source="la Torah")
     print(f"\n[Corps / golem]  portée : {inscription.portee}")

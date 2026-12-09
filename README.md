@@ -252,7 +252,7 @@ antigravity-cli --modele-nom gemini-4-neon-high`.
 
 ### Où le mettre, lui donner ton coffre, et la collision
 
-Trois décisions stratégiques, prises le 09/12 avec alice :
+Trois décisions stratégiques, prises le 09/12 :
 
 1. **Où le mettre : dans le coffre, comme un subrepo, dans un projet à part
    entière.** Le code vit dans `projets/Golem-public/`, versionné et public ;

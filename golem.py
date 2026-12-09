@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import getpass
 import os
 import subprocess
 import sys
@@ -67,6 +68,15 @@ DEMO_REPONSES = [
 ]
 
 
+def proprietaire_par_defaut() -> str:
+    """Le propriétaire par défaut : l'utilisateur de la machine.
+
+    Le dépôt public ne porte aucun nom : chaque installation pose le sien.
+    C'est la règle de compartimentation d'Hermès Agent, appliquée au nom.
+    """
+    return getpass.getuser()
+
+
 # La constitution par défaut, semée à l'installation : le Nom sur le front du
 # golem (portée, permissions, durée, propriétaire). C'est la configuration, un
 # objet de première classe, comme chez aucun harnais connu.
@@ -74,7 +84,7 @@ CONSTITUTION_PAR_DEFAUT = {
     "portee": "exécuter la tâche demandée dans la limite de la portée",
     "permissions": ["lire", "ecrire"],
     "duree": None,
-    "proprietaire": "alice",
+    "proprietaire": proprietaire_par_defaut(),
 }
 
 # L'index de la mémoire à cinq étages : le dossier dédié memoire/ et son mode
@@ -161,7 +171,7 @@ def constitution_par_defaut(args: argparse.Namespace) -> Inscription:
         # derniers vases au milieu d'une course réelle (mesuré le 09/12/2026).
         permissions=["lire", "ecrire", "chercher", "executer", "deleguer"],
         duree=args.duree,
-        proprietaire=args.proprietaire,
+        proprietaire=args.proprietaire or proprietaire_par_defaut(),
     )
 
 
@@ -285,7 +295,7 @@ def _secret_present(args: argparse.Namespace) -> bool:
 
 
 def _coffre_auto(dossier: Path) -> Path | None:
-    """Le coffre de alice, reconnu par sa signature (brain/memoire/ + AGENTS.md).
+    """Le coffre (ta source du monde), reconnu par sa signature (brain/memoire/ + AGENTS.md).
 
     Le golem qui vit dans le coffre lit le coffre comme sa source. Le clone
     public, installé ailleurs, n'a pas de coffre et lit son propre dossier :
@@ -379,7 +389,7 @@ def demo() -> int:
             portee="démonstration hors ligne du harnais Golem",
             permissions=["lire", "ecrire", "chercher", "executer", "deleguer"],
             duree="cette démonstration",
-            proprietaire="alice",
+            proprietaire=proprietaire_par_defaut(),
         ),
         source="la Torah",
     )
@@ -500,8 +510,8 @@ def principal(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-tours", type=int, default=12,
                         help="nombre maximum de tours de la boucle (défaut : 12)")
     parser.add_argument("--coffre", default=None,
-                        help="racine de LECTURE supplémentaire : le coffre de "
-                             "alice, la source du golem. lire et chercher "
+                        help="racine de LECTURE supplémentaire : le coffre "
+                             "(ta source du monde), la source du golem. lire et chercher "
                              "l'interrogent, écrire n'y écrit pas. Défault : "
                              "détecté en remontant depuis le dossier du golem "
                              "(le coffre se reconnaît à brain/memoire/ et "
@@ -516,8 +526,8 @@ def principal(argv: list[str] | None = None) -> int:
                              "le débordement est absorbé par un tikkun)")
     parser.add_argument("--portee", default=None, help="la portée de la constitution")
     parser.add_argument("--duree", default=None, help="la durée de la constitution")
-    parser.add_argument("--proprietaire", default="alice",
-                        help="le propriétaire de la constitution (défaut : alice)")
+    parser.add_argument("--proprietaire", default=None,
+                        help="le propriétaire de la constitution (défaut : l'utilisateur de la machine)")
     parser.add_argument("--source", default="la Torah",
                         help="la source d'adhérence du deveikut (défaut : la Torah)")
     parser.add_argument("--dossier", default=None,

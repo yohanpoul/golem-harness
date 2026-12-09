@@ -545,7 +545,7 @@ def _demo() -> None:
         portee="orchestrer la cognition d'un agent seul",
         permissions=["lire", "ecrire"],
         duree="cette session",
-        proprietaire="alice",
+        proprietaire="démo",
     )
     harnais = HarnaisKabbalistique(inscription, source="la Torah")
     harnais.demarrer()

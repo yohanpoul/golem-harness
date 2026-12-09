@@ -77,7 +77,7 @@ def construire_vases(
     délégué. Sans elle, `deleguer` refuse bruyamment au lieu de mentir : un
     vase nommé est une promesse, jamais un repli silencieux.
 
-    `coffre` est une racine de LECTURE supplémentaire (le coffre de alice,
+    `coffre` est une racine de LECTURE supplémentaire (le coffre (ta source du monde),
     sa source) : `lire` et `chercher` l'interrogent, `ecrire` n'y écrit pas.
     Le golem lit la source du monde, il écrit dans son propre dossier. Une
     source, un être, un corps privé : pas de deuxième système de mémoire.
