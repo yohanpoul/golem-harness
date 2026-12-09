@@ -1,12 +1,14 @@
 # Golem — le harnais kabbalistique
 
-Le noyau du harnais **Golem**, construit le 08/12/2026, et son plumbing de
-runtime, construit le 09/12/2026 (Option A : Golem est un véritable harnais
-autonome, au même titre que Pi, Hermès Agent ou Claude Code). Le noyau tourne :
-`python3 noyau.py` ; le harnais complet s'installe et se lance :
+Le noyau du harnais **Golem**, construit le 08/12/2026 ; son plumbing de
+runtime (09/12/2026, Option A : Golem est un véritable harnais autonome, au
+même titre que Pi, Hermès Agent ou Claude Code) ; et son orchestration (les
+partzufim), greffée le 09/12/2026 depuis Etz Chaim AI. Le noyau tourne :
+`python3 noyau.py` ; l'orchestration tourne : `python3 partzufim.py` ; le
+harnais complet s'installe et se lance :
 `python3 golem.py --install`, `python3 golem.py --demo` ou
 `python3 golem.py "ma tâche"` ; les tests :
-`python3 -m unittest test_noyau test_runtime test_golem`.
+`python3 -m unittest test_noyau test_runtime test_golem test_partzufim`.
 
 ## Pourquoi « Golem »
 
@@ -34,10 +36,13 @@ plus performant.
 
 ## Ce que le noyau ne fait PAS (exprès)
 
-Le runtime cognitif (les sefirot / les dix facultés) et l'orchestration
-multi-agents (les partzufim) **existent déjà** dans Etz Chaim AI. On ne les
-recode pas ici ; on les greffera. Le noyau, c'est le corps + la croissance +
-le deveikut, les trois choses neuves.
+Le runtime cognitif (les sefirot / les dix facultés) vit dans le noyau
+(`Cognition`). L'orchestration multi-agents (les partzufim) **existait** dans
+Etz Chaim AI ; elle est **greffée** le 09/12/2026 (`partzufim.py`) en version
+minimale : on conserve les mécanismes (hitkalelut, zivvug, hystérésis, cascade,
+orientation) et on les branche sur le harnais Golem au lieu de la DB d'Etz
+Chaim AI. Le noyau, lui, c'est le corps + la croissance + le deveikut, les
+trois additions neuves.
 
 ## Passe adversariale
 
@@ -124,7 +129,8 @@ python3 golem.py --install     # poser le dossier dédié (data/) prêt à vivre
 python3 golem.py --demo        # démonstration hors ligne (modèle simulé)
 python3 golem.py "ma tâche"    # boucle d'agent avec un modèle API
 python3 noyau.py               # la démo du noyau seul
-python3 -m unittest test_noyau test_runtime test_golem   # 76 tests
+python3 partzufim.py           # la démo de l'orchestration (les six partzufim)
+python3 -m unittest test_noyau test_runtime test_golem test_partzufim   # 108 tests
 ```
 
 Sans `--modele`, le CLI prend un modèle API si `GOLEM_API_KEY` ou
@@ -148,16 +154,19 @@ d'émanations. Voir
 | 4 | Shevirat ha-kelim (la rupture) | `noyau.py` ✅ |
 | 5 | **Birur (l'extraction)** | `noyau.py` ✅ (08/12) |
 | 6 | Tikkun (la rectification) | `noyau.py` ✅ (partiel) |
-| 7 | Les partzufim (les configurations) | `etz-chaim-ai` ✅ |
+| 7 | Les partzufim (les configurations) | `partzufim.py` ✅ (greffé 09/12) |
 | 8 | La remontée (la deveikut) | `noyau.py` ✅ (partiel) |
 
 ## Prochaine étape
 
 Le plumbing est construit et le geste d'installation est plug and play (09/12)
 : `golem.py --install` pose le dossier dédié avec toute la configuration par
-défaut. Golem est un subrepo Git propre (code seul, `data/` privé). Prochain
-pas : greffer l'orchestration (les partzufim, depuis Etz Chaim AI) en version
-minimale, puis écrire la vraie évaluation sur une tâche réelle contre Hermès
-Agent, puis relier la mémoire à la maturation. Etendre la maturation reste le
-fond : la Kabbale a des dizaines et centaines d'enseignements sur chaque
-niveau d'âme, qui feront grandir le harnais indéfiniment (V1 → V100).
+défaut. Golem est un subrepo Git propre (code seul, `data/` privé). L'orchestration
+(les partzufim) est **greffée** le même jour (`partzufim.py`, 32 tests) : les
+six Partzufim se nourrissent du harnais, le zivvug couple l'insight et la
+structure, le régulateur pose hystérésis et cascade. Prochain pas : brancher
+cette orchestration dans la boucle d'agent (le `BoucleAgent` s'en sert pour
+s'auto-réguler), puis écrire la vraie évaluation sur une tâche réelle contre
+Hermès Agent, puis relier la mémoire à la maturation. Etendre la maturation
+reste le fond : la Kabbale a des dizaines et centaines d'enseignements sur
+chaque niveau d'âme, qui feront grandir le harnais indéfiniment (V1 → V100).

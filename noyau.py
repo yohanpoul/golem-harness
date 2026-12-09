@@ -488,9 +488,10 @@ class HarnaisKabbalistique:
     """Le noyau du harnais : le corps (golem) + la croissance (maturation)
     + le deveikut.
 
-    Le runtime cognitif (les sefirot) et l'orchestration (les partzufim)
-    existent déjà dans Etz Chaim AI ; on les greffera ici. Le noyau, c'est
-    ces trois additions qui surpassent Hermès Agent.
+    Le runtime cognitif (les sefirot, niveau 3) et l'orchestration (les
+    partzufim, niveau 7) existent déjà dans Etz Chaim AI ; ils sont greffés
+    ici (voir partzufim.py). Le noyau, ce sont ces additions qui surpassent
+    Hermès Agent.
     """
 
     def __init__(self, inscription: Inscription, source: str = "la source"):
@@ -558,6 +559,23 @@ class HarnaisKabbalistique:
             colle=self.deveikut.est_colle(),
             tikkuns=len(self.maturation.historique()),
         )
+
+    def orchestrer(self):
+        """L'orchestration (les partzufim, niveau 7) : la greffe depuis Etz
+        Chaim AI.
+
+        Import paresseux : partzufim.py importe ce module (Sefirot, Ame,
+        StatutGolem), donc l'import à l'en-tête serait circulaire. L'import
+        dans la méthode le rompt sans changer la signature.
+
+        Returns:
+            L'état d'orchestration : les six Partzufim évalués, le verdict du
+            régulateur (hystérésis + cascade), le zivvug d'Abba et d'Imma, et
+            les mo'in de Zeir Anpin.
+        """
+        from partzufim import Ordonnanceance
+
+        return Ordonnanceance(self).ordonner()
 
 
 # ════════════════════════════════════════════════════════════════

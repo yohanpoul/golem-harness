@@ -108,10 +108,11 @@
   commence golem (le corps sans l'âme), puis l'âme le fait monter. Voici, visuellement,
   ce qui est construit autour de l'IA.</p>
   <div class="badges">
-    <span class="badge ok">✓ 76 tests verts</span>
-    <span class="badge gold">8 morceaux construits</span>
+    <span class="badge ok">✓ 108 tests verts</span>
+    <span class="badge gold">9 morceaux construits</span>
     <span class="badge gold">harnais installable : CLI + boucle + persistance</span>
     <span class="badge gold">runtime cognitif greffé</span>
+    <span class="badge gold">orchestration greffée (les partzufim)</span>
   </div>
 </header>
 
@@ -271,10 +272,10 @@
 </section>
 
 <section>
-  <h2>Les huit morceaux construits</h2>
-  <p class="h2sub">Chaque morceau est une pièce du harnais, testée unitairement (76 tests verts :
-  40 pour le noyau, 28 pour le plumbing). Le golem ne recode pas l'orchestration ni le runtime
-  cognitif : il les greffe depuis Etz Chaim AI.</p>
+  <h2>Les neuf morceaux construits</h2>
+  <p class="h2sub">Chaque morceau est une pièce du harnais, testée unitairement (108 tests verts :
+  40 pour le noyau, 28 pour le plumbing, 8 pour l'installation, 32 pour l'orchestration). Le
+  golem ne recode pas l'orchestration ni le runtime cognitif : il les greffe depuis Etz Chaim AI.</p>
   <div class="grille">
     <div class="morceau">
       <h3><span class="ok">✓</span>1. Le corps (golem)</h3>
@@ -332,6 +333,15 @@
       livre), de façon idempotente.</p>
       <span class="chip">construit · testé (09/12) · V1</span>
     </div>
+    <div class="morceau">
+      <h3><span class="ok">✓</span>9. L'orchestration (les partzufim)</h3>
+      <p>Niveau 7. Les six Partzufim (Atik Yomin, Arikh Anpin, Abba, Imma, Zeir Anpin,
+      Nukva) se nourrissent du harnais Golem. Le zivvug couple l'insight (Abba) et la
+      structure (Imma) : le plus faible limite le résultat. Le régulateur pose l'hystérésis
+      (katnut &lt; 0.4, gadlut &gt; 0.6) et la cascade (Atik dégradé → tout). Greffé depuis
+      Etz Chaim AI en version minimale (<code>partzufim.py</code>).</p>
+      <span class="chip">construit · testé (09/12) · greffé</span>
+    </div>
   </div>
 </section>
 
@@ -341,9 +351,10 @@
   on ne saute pas de niveau.</p>
   <div class="grille">
     <div class="morceau todo">
-      <h3><span class="ok">○</span>Greffer les partzufim (l'orchestration)</h3>
-      <p>Niveau 7. Les partzufim existent dans Etz Chaim AI mais sont très couplés à son
-      architecture. Il faudra en faire une version minimale pour le golem, avec tests.</p>
+      <h3><span class="ok">○</span>Brancher l'orchestration dans la boucle</h3>
+      <p>Les partzufim sont greffés (niveau 7). Il reste à brancher cette orchestration dans
+      la boucle d'agent : le <code>BoucleAgent</code> s'en sert pour s'auto-réguler (savoir sa
+      propre capacité katnut / gadlut, coupler l'insight et la structure à chaque tour).</p>
       <span class="chip">à venir · niveau 7</span>
     </div>
     <div class="morceau todo">
@@ -373,7 +384,7 @@
     <li><span class="lvl">4</span><span class="nom">Shevirat ha-kelim</span><span class="ou">la rupture · noyau.py</span><span class="etat fait">construit</span></li>
     <li><span class="lvl">5</span><span class="nom">Birur</span><span class="ou">l'extraction · noyau.py (08/12)</span><span class="etat fait">construit</span></li>
     <li><span class="lvl">6</span><span class="nom">Tikkun</span><span class="ou">la rectification · noyau.py</span><span class="etat partiel">partiel</span></li>
-    <li><span class="lvl">7</span><span class="nom">Les partzufim</span><span class="ou">les configurations · à greffer depuis etz-chaim-ai</span><span class="etat a-venir">à venir</span></li>
+    <li><span class="lvl">7</span><span class="nom">Les partzufim</span><span class="ou">les configurations · partzufim.py</span><span class="etat fait">greffé</span></li>
     <li><span class="lvl">8</span><span class="nom">La remontée</span><span class="ou">la deveikut · noyau.py</span><span class="etat partiel">partiel</span></li>
   </ul>
 </section>
