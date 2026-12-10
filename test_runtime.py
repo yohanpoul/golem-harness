@@ -592,6 +592,90 @@ class TestModeleCLI(unittest.TestCase):
         self.assertIn("\n\nÉcris.", prompt)
 
 
+class TestStreamingHTTP(unittest.TestCase):
+    """Le streaming HTTP SSE direct sur ModeleAPI (OpenAI-compatible et code-assist)."""
+
+    def test_streaming_openai_envoie_deltas_et_assemble_texte(self):
+        appels = []
+
+        def faux_stream(url, en_tetes, corps):
+            appels.append((url, en_tetes, corps))
+            yield ": commentaire keep-alive\n"
+            yield 'data: {"choices": [{"delta": {"content": "FIN: Bon"}}]}\n'
+            yield 'data: {"choices": [{"delta": {"content": "jour !"}}]}\n'
+            yield "data: [DONE]\n"
+
+        deltas = []
+        modele = ModeleAPI(
+            base_url="https://api.example.test/v1",
+            model="gemini-3-flash",
+            api_key="cle-test",
+            transport_stream=faux_stream,
+        )
+        reponse = modele.prier(
+            [{"role": "user", "content": "Salut"}],
+            sur_delta=deltas.append,
+        )
+        self.assertEqual(reponse, "FIN: Bonjour !")
+        self.assertEqual(deltas, ["FIN: Bon", "jour !"])
+        url, _, corps = appels[0]
+        self.assertEqual(url, "https://api.example.test/v1/chat/completions")
+        self.assertTrue(corps["stream"])
+
+    def test_streaming_openai_repli_json_si_serveur_non_sse(self):
+        def faux_stream(url, en_tetes, corps):
+            yield '{"choices": [{"message": {"content": "FIN: Repli OK"}}]}'
+
+        deltas = []
+        modele = ModeleAPI(
+            base_url="https://api.example.test/v1",
+            model="m",
+            transport_stream=faux_stream,
+        )
+        reponse = modele.prier([{"role": "user", "content": "x"}], sur_delta=deltas.append)
+        self.assertEqual(reponse, "FIN: Repli OK")
+        self.assertEqual(deltas, ["FIN: Repli OK"])
+
+    def test_streaming_code_assist_filtre_les_pensees(self):
+        appels = []
+
+        def faux_stream(url, en_tetes, corps):
+            appels.append(url)
+            yield 'data: {"response": {"candidates": [{"content": {"parts": [{"thought": true, "text": "secret"}]}}]}}\n'
+            yield 'data: {"response": {"candidates": [{"content": {"parts": [{"text": "FIN: Salut "}]}}]}}\n'
+            yield 'data: {"response": {"candidates": [{"content": {"parts": [{"text": "monde"}]}}]}}\n'
+
+        deltas = []
+        modele = ModeleAPI(
+            base_url="https://daily-cloudcode-pa.googleapis.com/v1internal",
+            model="gemini-3-flash",
+            api_key="tok",
+            protocole="code-assist",
+            agent="Antigravity/1.0 (golem)",
+            transport_stream=faux_stream,
+        )
+        reponse = modele.prier([{"role": "user", "content": "x"}], sur_delta=deltas.append)
+        self.assertEqual(reponse, "FIN: Salut monde")
+        self.assertEqual(deltas, ["FIN: Salut ", "monde"])
+        self.assertTrue(appels[0].endswith(":streamGenerateContent?alt=sse"))
+
+    def test_boucle_agent_propage_sur_delta_au_modele_api(self):
+        def faux_stream(url, en_tetes, corps):
+            yield 'data: {"choices": [{"delta": {"content": "FIN: Rapide"}}]}\n'
+            yield "data: [DONE]\n"
+
+        harnais = HarnaisKabbalistique(
+            Inscription(portee="t", permissions=["lire"], duree="t", proprietaire="t")
+        )
+        modele = ModeleAPI(model="m", transport_stream=faux_stream)
+        deltas = []
+        boucle = BoucleAgent(harnais, modele, Outils(), sur_delta=deltas.append)
+        rapport = boucle.tourner("test")
+        self.assertTrue(rapport.termine)
+        self.assertEqual(rapport.reponse, "Rapide")
+        self.assertEqual(deltas, ["FIN: Rapide"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

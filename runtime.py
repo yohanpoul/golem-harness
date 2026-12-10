@@ -38,10 +38,11 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Callable, Optional, Protocol
+from typing import Callable, Iterable, Optional, Protocol
 
 from noyau import (
     Ame,
@@ -86,12 +87,51 @@ def _transport_http(url: str, en_tetes: dict, corps: dict) -> dict:
         headers=en_tetes,
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=180) as reponse:
-        return json.loads(reponse.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=180) as reponse:
+            return json.loads(reponse.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace").strip()[:200]
+        except Exception:
+            pass
+        raise ModeleError(f"HTTP {exc.code} : {detail or exc.reason}") from exc
+    except urllib.error.URLError as exc:
+        raise ModeleError(f"réseau indisponible : {exc.reason}") from exc
+
+
+def _transport_http_stream(url: str, en_tetes: dict, corps: dict) -> Iterable[str]:
+    """Transport HTTP en flux continu (SSE), ligne par ligne sans attente finale."""
+    tetes = dict(en_tetes)
+    tetes.setdefault("Accept", "text/event-stream")
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(corps).encode("utf-8"),
+        headers=tetes,
+        method="POST",
+    )
+    try:
+        reponse = urllib.request.urlopen(req, timeout=180)
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace").strip()[:200]
+        except Exception:
+            pass
+        raise ModeleError(f"HTTP {exc.code} : {detail or exc.reason}") from exc
+    except urllib.error.URLError as exc:
+        raise ModeleError(f"réseau indisponible : {exc.reason}") from exc
+
+    with reponse:
+        for brut in reponse:
+            yield brut.decode("utf-8", errors="replace")
 
 
 # Signature d'un transport : (url, en_tetes, corps) -> réponse brute (dict).
 Transport = Callable[[str, dict, dict], dict]
+# Signature d'un transport en flux : (url, en_tetes, corps) -> itérable de lignes.
+TransportStream = Callable[[str, dict, dict], Iterable[str]]
 
 
 class ModeleAPI:
@@ -99,14 +139,14 @@ class ModeleAPI:
 
     Deux protocoles, choisis par le fournisseur (`providers.py`) :
 
-    * ``"openai"`` : `POST {base_url}/chat/completions`. Couvre OpenAI,
-      OpenRouter, Google AI Studio, Ollama, LM Studio et les deployments Cloud
-      Run GPU. La clé et l'URL de base sont des paramètres, jamais codées en dur.
-    * ``"code-assist"`` : `POST {base_url}:generateContent`, l'enveloppe
-      `{model, request}` d'`agy`. C'est la voie de l'**abonnement** Google :
-      aucun argent, un jeton lu dans le fichier du client.
+    * ``"openai"`` : `POST {base_url}/chat/completions` (et SSE `stream: true`
+      dès qu'un callback `sur_delta` est branché). Couvre OpenAI, OpenRouter,
+      Google AI Studio, Ollama, LM Studio et les déploiements Cloud Run GPU.
+    * ``"code-assist"`` : `POST {base_url}:generateContent` (ou
+      `:streamGenerateContent?alt=sse` en streaming), l'enveloppe
+      `{model, request}` d'`agy`.
 
-    Le contrat reste le même dans les deux cas : ``prier(messages) -> str`.
+    Le contrat reste le même dans les deux cas : ``prier(messages, sur_delta=None) -> str``.
     """
 
     def __init__(
@@ -118,14 +158,23 @@ class ModeleAPI:
         max_tokens: Optional[int] = None,
         protocole: str = "openai",
         agent: str = "",
+        transport_stream: Optional[TransportStream] = None,
     ):
         self.base_url = base_url
         self.model = model
         self.api_key = api_key
         self._transport: Transport = transport or _transport_http
+        # En mode HTTP réel (aucun transport de test injecté), le streaming SSE
+        # est actif par défaut dès qu'un callback `sur_delta` est fourni.
+        if transport_stream is not None:
+            self._transport_stream: Optional[TransportStream] = transport_stream
+        elif transport is None:
+            self._transport_stream = _transport_http_stream
+        else:
+            self._transport_stream = None
         # Borne de tokens de sortie. Les API qui facturent à la réservation
         # (OpenRouter) refusent sinon : elles réservent `max_tokens × prix`
-        # sur le solde, et la défaut du modèle (65 536) dépasse le crédit.
+        # sur le solde, et le défaut du modèle (65 536) dépasse le crédit.
         self.max_tokens = max_tokens
         self.protocole = protocole
         # Google vérifie la licence d'abonnement par l'en-tête User-Agent : sans
@@ -140,23 +189,87 @@ class ModeleAPI:
             tetes["User-Agent"] = self.agent
         return tetes
 
-    def prier(self, messages: list[dict]) -> str:
+    def prier(
+        self,
+        messages: list[dict],
+        sur_delta: Optional[Callable[[str], None]] = None,
+    ) -> str:
         if not self.model:
             raise ModeleError("aucun modèle nommé : --modele-nom ou GOLEM_MODELE")
         if self.protocole == "code-assist":
-            return self._prier_abonnement(messages)
+            return self._prier_abonnement(messages, sur_delta=sur_delta)
         corps: dict = {"model": self.model, "messages": messages}
         if self.max_tokens is not None:
             corps["max_tokens"] = self.max_tokens
         url = self.base_url.rstrip("/") + "/chat/completions"
+        if sur_delta is not None and self._transport_stream is not None:
+            return self._prier_stream_openai(url, corps, sur_delta)
         reponse = self._transport(url, self._en_tetes(), corps)
         try:
             return reponse["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ModeleError(f"réponse du modèle illisible : {exc}") from exc
 
-    def _prier_abonnement(self, messages: list[dict]) -> str:
-        """L'abonnement Google : `/v1internal:generateContent`, pas OpenAI.
+    def _prier_stream_openai(
+        self,
+        url: str,
+        corps: dict,
+        sur_delta: Callable[[str], None],
+    ) -> str:
+        """Lit un flux SSE OpenAI-compatible mot par mot, avec repli JSON."""
+        assert self._transport_stream is not None
+        corps_flux = dict(corps, stream=True)
+        morceaux: list[str] = []
+        brut_non_sse: list[str] = []
+        vu_sse = False
+        for ligne in self._transport_stream(url, self._en_tetes(), corps_flux):
+            s = ligne.strip()
+            if not s or s.startswith(":"):
+                continue
+            if s.startswith("data:"):
+                vu_sse = True
+                charge = s[5:].strip()
+                if charge == "[DONE]":
+                    break
+                try:
+                    paquet = json.loads(charge)
+                except json.JSONDecodeError:
+                    continue
+                delta = _extraire_delta_openai(paquet)
+                if delta:
+                    morceaux.append(delta)
+                    try:
+                        sur_delta(delta)
+                    except Exception:
+                        pass
+            elif not vu_sse:
+                brut_non_sse.append(s)
+
+        if morceaux:
+            return "".join(morceaux)
+
+        # Certains serveurs OpenAI-compatibles ignorent `stream: true` et
+        # renvoient un unique objet JSON : on le lit proprement sans échouer.
+        if brut_non_sse:
+            try:
+                reponse = json.loads("".join(brut_non_sse))
+                texte = reponse["choices"][0]["message"]["content"]
+            except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+                raise ModeleError(f"réponse du modèle illisible : {exc}") from exc
+            if texte:
+                try:
+                    sur_delta(texte)
+                except Exception:
+                    pass
+                return texte
+        raise ModeleError("le modèle n'a rendu aucun texte en streaming")
+
+    def _prier_abonnement(
+        self,
+        messages: list[dict],
+        sur_delta: Optional[Callable[[str], None]] = None,
+    ) -> str:
+        """L'abonnement Google : `/v1internal:generateContent` (ou `:streamGenerateContent`).
 
         Trois différences avec la voie API, toutes mesurées le 09/12/2026 :
         l'enveloppe est `{model, request: {contents: [{parts: [...]}]}}` au lieu
@@ -176,9 +289,64 @@ class ModeleAPI:
             requete["systemInstruction"] = {"parts": [{"text": "\n".join(systeme)}]}
         if self.max_tokens is not None:
             requete["generationConfig"] = {"maxOutputTokens": self.max_tokens}
+        enveloppe = {"model": self.model, "request": requete}
+        if sur_delta is not None and self._transport_stream is not None:
+            url = self.base_url.rstrip("/") + ":streamGenerateContent?alt=sse"
+            return self._prier_stream_abonnement(url, enveloppe, sur_delta)
         url = self.base_url.rstrip("/") + ":generateContent"
-        reponse = self._transport(url, self._en_tetes(), {"model": self.model, "request": requete})
+        reponse = self._transport(url, self._en_tetes(), enveloppe)
         return _lire_reponse_abonnement(reponse)
+
+    def _prier_stream_abonnement(
+        self,
+        url: str,
+        enveloppe: dict,
+        sur_delta: Callable[[str], None],
+    ) -> str:
+        """Lit le flux SSE `:streamGenerateContent?alt=sse` en ignorant `thought`."""
+        assert self._transport_stream is not None
+        morceaux: list[str] = []
+        for ligne in self._transport_stream(url, self._en_tetes(), enveloppe):
+            s = ligne.strip()
+            if not s.startswith("data:"):
+                continue
+            charge = s[5:].strip()
+            if not charge or charge == "[DONE]":
+                continue
+            try:
+                paquet = json.loads(charge)
+                parties = paquet["response"]["candidates"][0]["content"]["parts"]
+            except (json.JSONDecodeError, KeyError, IndexError, TypeError):
+                continue
+            for partie in parties:
+                if partie.get("thought"):
+                    continue
+                delta = partie.get("text") or ""
+                if delta:
+                    morceaux.append(delta)
+                    try:
+                        sur_delta(delta)
+                    except Exception:
+                        pass
+        texte = "".join(morceaux).strip()
+        if not texte:
+            raise ModeleError("le modèle n'a rendu aucun texte (réflexion seule)")
+        return texte
+
+
+def _extraire_delta_openai(paquet: dict) -> str:
+    """Extrait le fragment de texte d'un événement SSE OpenAI-compatible."""
+    try:
+        choix = paquet["choices"][0]
+        delta = choix.get("delta") or {}
+        if "content" in delta and delta["content"]:
+            return str(delta["content"])
+        msg = choix.get("message") or {}
+        if "content" in msg and msg["content"]:
+            return str(msg["content"])
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return ""
+    return ""
 
 
 def _lire_reponse_abonnement(reponse: dict) -> str:
