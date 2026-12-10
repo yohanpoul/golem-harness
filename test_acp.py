@@ -25,6 +25,8 @@ from __future__ import annotations
 import io
 import json
 import sys
+import time
+from concurrent.futures import (ThreadPoolExecutor)
 import tempfile
 import unittest
 from pathlib import Path
@@ -178,12 +180,17 @@ class TestACP(unittest.TestCase):
             'OUTIL: ecrire {"chemin": "a.txt", "contenu": "douze"}',
             "FIN: fait.",
         ]
-        annonces: list[dict] = []
-        self.serveur = construire_serveur(reponses)
-        annonces = []
-        self.serveur.notifier = rendre_notifier(annonces)
-        identifiant = self.ouvre()
-        self.prompt(identifiant)
+        ancien = acp.DELAIS_PERMISSION
+        acp.DELAIS_PERMISSION = 0.3
+        try:
+            annonces: list[dict] = []
+            self.serveur = construire_serveur(reponses)
+            annonces = []
+            self.serveur.notifier = rendre_notifier(annonces)
+            identifiant = self.ouvre()
+            self.prompt(identifiant)
+        finally:
+            acp.DELAIS_PERMISSION = ancien
         appels = [u for u in annonces if u["sessionUpdate"] == "tool_call"]
         self.assertEqual(1, len(liste := appels))
         appel = appels[0]
@@ -265,6 +272,150 @@ class TestACP(unittest.TestCase):
         self.serveur.ecouter(io.StringIO("pas du JSON\n"), sortie)
         erreur = json.loads(sortie.getvalue().strip())["error"]
         self.assertEqual(-32700, erreur["code"])
+
+
+    # ── L'accord du client avant un geste
+
+    def _attendre_la_demande(self):
+        """Attend la demande d'accord"""
+        for _ in range(500):
+            for brut in list(self.envois):
+                rendu = json.loads(brut)
+                nom = rendu.get("method")
+                if nom == "session/request_permission":
+                    return rendu
+            time.sleep(0.01)
+        self.fail("aucune demande reçue")
+
+    def teste_le_client_approuve_avant_le_geste(self):
+        """11/12 : un geste qui touche attend l'accord."""
+        reponses = [
+            'OUTIL: ecrire {"chemin": '
+            '"geste.txt", "contenu": "bonjour"}',
+            "FIN: fait.",
+        ]
+        self.serveur = construire_serveur(reponses)
+        self.serveur._canal = _Canal(self.envois)
+        idSession = self.ouvre()
+        executor = ThreadPoolExecutor(1)
+        try:
+            futur = executor.submit(
+                self.prompt, idSession)
+            demande = self._attendre_la_demande()
+            geste = demande["params"]["toolCall"]
+            self.assertEqual("ecrire", geste["title"])
+            self.assertEqual("edit", geste["kind"])
+            voies = [o["id"] for o in geste["options"]]
+            self.assertIn("allow-once", voies)
+            self.assertIn("reject-always", voies)
+            self.serveur.traite({
+                "jsonrpc": "2.0",
+                "id": demande["id"],
+                "result": {"outcome": {
+                    "outcome": "selected",
+                    "optionId": "allow-once"}}})
+            resultat = futur.result(timeout=5)
+        finally:
+            executor.shutdown(wait=False)
+        self.assertEqual("end_turn",
+                         resultat["stopReason"])
+        ecrit = (self.dossier / "geste.txt")
+        self.assertEqual(ecrit.read_text(
+            encoding="utf-8"), "bonjour")
+
+    def teste_le_refus_du_client_empêche_le_geste(self):
+        """11/12 : refuser l'empêche, sans casser la course."""
+        reponses = [
+            'OUTIL: ecrire {"chemin": '
+            '"refus.txt", "contenu": "x"}',
+            "FIN: fait.",
+        ]
+        self.serveur = construire_serveur(reponses)
+        self.serveur._canal = _Canal(self.envois)
+        idSession = self.ouvre()
+        executor = ThreadPoolExecutor(1)
+        try:
+            futur = executor.submit(
+                self.prompt, idSession)
+            demande = self._attendre_la_demande()
+            self.serveur.traite({"jsonrpc": "2.0",
+                "jsonrpc": "2.0",
+                "id": demande["id"],
+                "result": {"outcome": {
+                    "outcome": "selected",
+                    "optionId": "reject-once"}}})
+            resultat = futur.result(timeout=5)
+        finally:
+            executor.shutdown(wait=False)
+        self.assertEqual("end_turn",
+                         resultat["stopReason"])
+        self.assertFalse((
+            self.dossier / "refus.txt").exists())
+
+    def teste_le_silence_n_arrete_pas_le_golem(self):
+        """11/12 : sans réponse au-delà du délai, passe."""
+        ancien = acp.DELAIS_PERMISSION
+        acp.DELAIS_PERMISSION = 0.05
+        try:
+            reponses = [
+                'OUTIL: ecrire {"chemin": '
+                '"silence.txt", "contenu": "y"}',
+                "FIN: fait.",
+            ]
+            self.serveur = construire_serveur(reponses)
+            self.serveur._canal = _Canal(self.envois)
+            idSession = self.ouvre()
+            rendu = self.prompt(idSession)
+            self.assertEqual("end_turn",
+                         rendu["stopReason"])
+            ecrit = self.dossier / "silence.txt"
+            self.assertTrue(ecrit.exists())
+        finally:
+            acp.DELAIS_PERMISSION = ancien
+
+    def teste_toujours_autoriser_epargne_les_demandes(self):
+        """11/12 : « toujours autoriser » rend la course muette."""
+        reponses = [
+            'OUTIL: ecrire {"chemin": '
+            '"a.txt", "contenu": "un"}',
+            "FIN: fait.",
+            'OUTIL: ecrire {"chemin": '
+            '"b.txt", "contenu": "deux"}',
+            "FIN: fait.",
+        ]
+        ancien = acp.DELAIS_PERMISSION
+        acp.DELAIS_PERMISSION = 0.5
+        try:
+            self.serveur = construire_serveur(reponses)
+            self.serveur._canal = _Canal(self.envois)
+            idSession = self.ouvre()
+            executor = ThreadPoolExecutor(1)
+            try:
+                futur = executor.submit(
+                    self.prompt, idSession)
+                demande = self._attendre_la_demande()
+                self.serveur.traite({
+                    "jsonrpc": "2.0",
+                    "id": demande["id"],
+                    "result": {"outcome": {
+                        "outcome": "selected",
+                        "optionId": "allow-always"}}})
+                futur.result(timeout=5)
+                # Seconde course : muette.
+                temps_avant = len(self.envois)
+                rendu = self.prompt(idSession)
+                self.assertEqual("end_turn",
+                             rendu["stopReason"])
+                ecrit = self.dossier / "b.txt"
+                self.assertTrue(ecrit.exists())
+                demandes = [
+                    b for b in self.envois[temps_avant:]
+                    if "session/request_permission" in b]
+                self.assertEqual([], demandes)
+            finally:
+                executor.shutdown(wait=False)
+        finally:
+            acp.DELAIS_PERMISSION = ancien
 
 
 if __name__ == "__main__":

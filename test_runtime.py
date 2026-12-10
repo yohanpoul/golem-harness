@@ -224,6 +224,47 @@ class TestBoucleAgent(unittest.TestCase):
         self.assertTrue(any("Écris" in t for t in contenu))
         self.assertTrue(any("note est écrite" in t for t in contenu))
 
+    def test_le_client_approuve_et_le_geste_passe(self):
+        """11/12 : `session/request_permission`, le client répond oui.
+
+        Le geste passe : le fichier existe et la course se clot.
+        """
+        harnais = _harnais()
+        modele = ModeleSimule([
+            'OUTIL: ecrire {"chemin": "oui.txt",'
+            ' "contenu": "bonjour"}',
+            "FIN: fait",
+        ])
+        boucle = BoucleAgent(
+            harnais, modele, self.outils, journal=None,
+            sur_permission=lambda nom, arg: "allow")
+        rapport = boucle.tourner("Écris oui.txt puis clos.")
+        self.assertTrue(rapport.termine)
+        self.assertEqual(
+            (self.dossier / "oui.txt").read_text(encoding="utf-8"),
+            "bonjour")
+
+    def test_le_client_refuse_et_le_geste_ne_passe_pas(self):
+        """11/12 : `session/request_permission`, le client refuse.
+
+        Le fichier n'est pas écrit ; l'observation le dit au
+        modèle, qui n'apprend rien du geste interdit.
+        """
+        harnais = _harnais()
+        modele = ModeleSimule([
+            'OUTIL: ecrire {"chemin": "non.txt",'
+            ' "contenu": "bonjour"}',
+            "FIN: fait",
+        ])
+        boucle = BoucleAgent(
+            harnais, modele, self.outils, journal=None,
+            sur_permission=lambda nom, args: "refuse")
+        rapport = boucle.tourner("Écris non.txt puis clos.")
+        self.assertTrue(rapport.termine)
+        self.assertFalse((self.dossier / "non.txt").exists())
+        priere_finale = str(modele.prieres[-1])
+        self.assertIn("refusée par le client", priere_finale)
+
     def test_un_outil_qui_n_existe_pas_le_dit(self):
         """11/12, course réelle : le modèle a demandé « lister » ; rendu
         « permission refusée », le message mentait. L'observation nomme

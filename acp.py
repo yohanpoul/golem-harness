@@ -26,11 +26,12 @@ Deux règles, ici comme partout :
   chaque fragment du modèle devient `agent_message_chunk`. Aucun mot de la
   source n'atteint le client : `lexique.py` tient cette règle.
 
-Trois choses que la V2 ne fait pas encore, dites plutôt que cachées :
-`session/request_permission` n'existe pas (c'est le golem qui refuse un outil
-hors de sa constitution, sans consulter le client) ; l'annulation agit entre
-deux tours, pas au milieu d'une prière au modèle ; les images du prompt sont
-nommées, pas lues.
+Deux choses que la V2 ne fait plus en secret, dites plutôt
+que cachées : `session/request_permission` existe (le client
+approuve chaque geste) ; restent l'annulation qui n'agit qu'entre
+deux tours, pas au milieu d'une prière, et les images du
+prompt, nommées mais pas encore lues.
+
 """
 
 from __future__ import annotations
@@ -52,6 +53,17 @@ NATURES_OUTILS = {
     "executer": "execute",
     "deleguer": "other",
 }
+
+# Les quatre voies du client devant un geste qui touche.
+OPTIONS_GESTES = [
+    {"id": "allow-once", "name": "Autoriser une fois"},
+    {"id": "allow-always", "name": "Toujours autoriser"},
+    {"id": "reject-once", "name": "Refuser une fois"},
+    {"id": "reject-always", "name": "Toujours refuser"},
+]
+
+# Sans réponse du client au-delà de ce délai, le golem passe.
+DELAIS_PERMISSION = 120
 
 # Ce qu'un client peut demander à l'agent, dit franchement.
 CAPACITES = {
@@ -81,6 +93,8 @@ class Session:
         self.chemin_etat = chemin_etat
         self.a_coule = False        # des fragments ont-ils déjà été envoyés ?
         self.en_cours = False
+        self.auto = set()            # gestes toujours accordés
+        self.non = set()             # gestes toujours refusés
 
     @property
     def repond(self) -> bool:
@@ -107,6 +121,9 @@ class ServeurACP:
         self._annulees: set[str] = set()
         self._verrou = threading.Lock()
         self._canal = sys.stdout
+        self._attente: dict[int, threading.Event] = {}
+        self._choix: dict[int, str] = {}
+        self._compteur: int = 0
 
     # ── Le protocole, une requête à la fois ────────────────────────────
 
@@ -116,7 +133,8 @@ class ServeurACP:
         identifiant = message.get("id")
         parametres = message.get("params") or {}
         if methode is None:
-            return None                     # la réponse à une requête de nous
+            self._resoudre(message)
+            return None    # la réponse à notre requête
         try:
             if methode == "initialize":
                 resultat = self._initialize(parametres)
@@ -173,6 +191,7 @@ class ServeurACP:
         session.boucle.brancher(
             journal=self._ecoute_journal(session),
             sur_delta=self._ecoute_fragment(session),
+                sur_permission=self._ecoute_permission(session),
         )
         try:
             rapport = session.boucle.tourner(texte)
@@ -242,6 +261,83 @@ class ServeurACP:
                                                     "content": {"type": "text",
                                                                 "text": texte}})
         return ecouter
+
+    # ── L'accord du client avant un geste ────────
+
+    def _ecoute_permission(self, session):
+        """`session/request_permission` : le client
+        approuve le geste.
+
+        Un geste qui touche (écrire, exécuter,
+        déléguer) attend la réponse du client ; un
+        geste qui lit passe seul. Sans réponse au-
+        delà de `DELAIS_PERMISSION`, le golem passe
+        quand même : sa constitution a déjà dit oui.
+        """
+
+        def demander(nom, args):
+            nature = NATURES_OUTILS.get(nom, "other")
+            if nature == "read":
+                return "allow"
+            if nom in session.auto:
+                return "allow"
+            if nom in session.non:
+                return "refuse"
+            identifiant = self._nouvel_identifiant()
+            attente = threading.Event()
+            self._attente[identifiant] = attente
+            geste = {"toolCallId":
+                      f"{session.identifiant}:{nom}",
+                     "title": nom,
+                     "kind": nature,
+                     "options": OPTIONS_GESTES}
+            self._ecrire({
+                "jsonrpc": "2.0",
+                "id": identifiant,
+                "method":
+                    "session/request_permission",
+                "params":
+                    {"sessionId":
+                     session.identifiant,
+                     "toolCall": geste},
+            })
+            fini = attente.wait(DELAIS_PERMISSION)
+            choix = self._choix.pop(identifiant, "")
+            if not fini:
+                self._diagnostic(
+                    f"[client] silence au-delà de "
+                    f"{DELAIS_PERMISSION} s : "
+                    f"{nom} passe")
+                return "allow"
+            if choix.startswith("reject"):
+                return "refuse"
+            if choix == "allow-always":
+                session.auto.add(nom)
+            elif choix == "reject-always":
+                session.non.add(nom)
+            return "allow"
+
+        return demander
+
+    def _nouvel_identifiant(self) -> int:
+        """Un entier qui ne se répète jamais."""
+        self._compteur += 1
+        return self._compteur
+
+    def _resoudre(self, message):
+        """La réponse du client réveille la boucle.
+        """
+        identifiant = message.get("id")
+        attente = self._attente.get(identifiant)
+        resultat = message.get("result") or {}
+        issue = resultat.get("outcome") or {}
+        if issue.get("outcome") == "cancelled":
+            self._choix[identifiant] = "reject-once"
+        else:
+            choix = issue.get("optionId")
+            self._choix[identifiant] = choix if choix else "allow-once"
+        if attente is not None:
+            attente.set()
 
     # ── Le canal ──────────────────────────────────────────────────────
 
