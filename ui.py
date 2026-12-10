@@ -321,6 +321,16 @@ Screen {
     border: round #2d2d3a;
 }
 
+#flux-direct {
+    display: none;
+    height: auto;
+    max-height: 10;
+    margin: 0 3 1 3;
+    padding: 0 1;
+    background: #121215;
+    color: #e6e6ef;
+}
+
 #zone-saisie:focus-within {
     border: round #bb9af7;
 }
@@ -394,6 +404,11 @@ Screen.theme-clair #salon {
     scrollbar-color-active: #6d28d9;
 }
 
+Screen.theme-clair #flux-direct {
+    background: #f7f7fa;
+    color: #181820;
+}
+
 Screen.theme-clair #zone-saisie {
     background: #ffffff;
     border: round #d6d6e4;
@@ -445,7 +460,13 @@ def discuter_tui(
         sur_update=sur_update,
     )
     boucle._journal = app._journal
+    boucle._sur_delta = app._sur_delta
     app.run()
+    if hasattr(boucle.modele, "fermer"):
+        try:
+            boucle.modele.fermer()
+        except Exception:
+            pass
     if app._relancer_apres_sortie:
         os.execv(sys.executable, [sys.executable, *sys.argv])
     return 0
@@ -482,6 +503,7 @@ class GolemConversation(App):
         self._clair = False
         self._actions_tour: list[dict] = []
         self._debut_tour: float = 0.0
+        self._tampon_flux: str = ""
         self._historique_salon: list[dict] = []
         self._statut_courant: str = "prêt"
         self._branche = detecter_branche_git(Path.cwd())
@@ -510,6 +532,7 @@ class GolemConversation(App):
             yield Static(self._texte_en_tete(), id="en-tete", markup=True)
             yield Static(self._texte_jauge(), id="jauge", markup=True)
         yield RichLog(id="salon", markup=True, wrap=True, highlight=False, min_width=0)
+        yield Static("", id="flux-direct", markup=True)
         with Horizontal(id="zone-saisie"):
             yield Static("❯", id="invite")
             yield TextArea(
@@ -527,6 +550,15 @@ class GolemConversation(App):
         self._ajouter_entree({"type": "bienvenue"})
         self.query_one("#saisie", TextArea).focus()
         self._maj_chrome()
+        if not self.is_headless and hasattr(self.boucle.modele, "prechauffer"):
+            self.run_worker(self.boucle.modele.prechauffer, thread=True)
+
+    def on_unmount(self) -> None:
+        if hasattr(self.boucle.modele, "fermer"):
+            try:
+                self.boucle.modele.fermer()
+            except Exception:
+                pass
 
     def _ajouter_entree(self, entree: dict) -> None:
         self._historique_salon.append(entree)
@@ -616,6 +648,8 @@ class GolemConversation(App):
             return
         self._occupe = True
         self._actions_tour = []
+        self._tampon_flux = ""
+        self._masquer_flux()
         self._debut_tour = time.monotonic()
         self._texte_etat("réfléchit…")
         if self.is_headless:
@@ -689,12 +723,14 @@ class GolemConversation(App):
 
     def _clore_tour(self, rapport, erreur: str | None) -> None:
         self._occupe = False
+        self._tampon_flux = ""
+        self._masquer_flux()
+        duree_totale = max(0.1, time.monotonic() - self._debut_tour)
         if self._actions_tour:
-            duree = max(0.1, time.monotonic() - self._debut_tour)
             self._ajouter_entree({
                 "type": "outils",
                 "actions": list(self._actions_tour),
-                "duree": duree,
+                "duree": duree_totale,
             })
             self._actions_tour = []
 
@@ -704,12 +740,52 @@ class GolemConversation(App):
         elif rapport is not None:
             self._ecrire_rapport(rapport)
             self._persister()
-            self._texte_etat(f"prêt · {datetime.now():%H:%M}")
+            self._texte_etat(f"prêt · {duree_totale:.1f}s · {datetime.now():%H:%M}")
         else:
             self._texte_etat("prêt")
 
         self._maj_chrome()
         self.query_one("#saisie", TextArea).focus()
+
+    def _sur_delta(self, morceau: str) -> None:
+        """Reçoit un morceau de réponse en direct depuis le fil du modèle."""
+        if not morceau:
+            return
+        try:
+            self._emettre(self._afficher_delta, morceau)
+        except Exception:
+            pass
+
+    def _afficher_delta(self, morceau: str) -> None:
+        from rich.markup import escape
+
+        self._tampon_flux += morceau
+        brut = self._tampon_flux.lstrip()
+        # Ne jamais afficher en direct un appel d'outil brut OUTIL: {...}
+        if brut.startswith("OUTIL:") or (len(brut) < 6 and "OUTIL:".startswith(brut)):
+            return
+        if len(brut) < 4 and "FIN:".startswith(brut):
+            return
+        if brut.startswith("FIN:"):
+            visible = brut[4:].lstrip()
+        else:
+            visible = brut
+        if not visible:
+            return
+        p = self._palette()
+        flux = self.query_one("#flux-direct", Static)
+        flux.styles.display = "block"
+        flux.update(
+            f"[{p['golem']}][b]●[/b][/] [{p['text']}]{escape(visible)}[/][{p['golem']}]▍[/]"
+        )
+
+    def _masquer_flux(self) -> None:
+        try:
+            flux = self.query_one("#flux-direct", Static)
+            flux.update("")
+            flux.styles.display = "none"
+        except Exception:
+            pass
 
     def _ecrire_rapport(self, rapport) -> None:
         """La réponse de Golem avec son rond violet, rendue proprement."""
@@ -747,6 +823,8 @@ class GolemConversation(App):
     def _traiter_evenement(self, carte: dict) -> None:
         p = self._palette()
         if carte["type"] == "reflexion":
+            self._tampon_flux = ""
+            self._masquer_flux()
             self._texte_etat(f"réfléchit (tour {carte['tour']})…")
             return
         if carte["type"] == "outil":

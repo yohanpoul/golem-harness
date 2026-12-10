@@ -337,6 +337,42 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(app._relancer_apres_sortie)
             self.assertTrue((dossier / "etat.json").exists())
 
+    async def test_streaming_direct_masque_outil_et_affiche_fin(self):
+        from golem import HarnaisKabbalistique, Inscription
+        from outils import construire_vases
+        from ui import GolemConversation
+
+        dossier = Path(tempfile.mkdtemp(prefix="golem-ui-stream-"))
+        harnais = HarnaisKabbalistique(
+            Inscription(portee="test", permissions=["lire"],
+                        duree="le test", proprietaire="test"),
+        )
+        simule = ModeleSimule(["FIN: ok"])
+        boucle = BoucleAgent(
+            harnais, simule, construire_vases(dossier, lambda: simule),
+            journal=lambda ligne: None,
+        )
+        app = GolemConversation(boucle, harnais, dossier / "etat.json", "simulé")
+        async with app.run_test(size=(100, 30)) as pilot:
+            # Un appel OUTIL: ne doit pas s'afficher en flux brut
+            app._afficher_delta('OUTIL: lire {"chemin": "a.txt"}')
+            await pilot.pause()
+            self.assertEqual(app.query_one("#flux-direct").styles.display, "none")
+
+            # Un flux FIN: s'affiche sans le préfixe FIN:
+            app._tampon_flux = ""
+            app._afficher_delta("FIN: Bonjour ")
+            app._afficher_delta("Yohan")
+            await pilot.pause()
+            flux = app.query_one("#flux-direct")
+            self.assertEqual(flux.styles.display, "block")
+            self.assertIn("Bonjour Yohan", str(flux.render()))
+            self.assertNotIn("FIN:", str(flux.render()))
+
+            app._masquer_flux()
+            await pilot.pause()
+            self.assertEqual(flux.styles.display, "none")
+
     @staticmethod
     def _texte(app, selector):
         return app.query_one(selector).render()

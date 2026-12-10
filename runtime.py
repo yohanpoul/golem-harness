@@ -30,9 +30,14 @@ fait monter l'être (shevirah → birur → tikkun dans la boucle elle-même).
 
 from __future__ import annotations
 
+import atexit
+import inspect
 import json
 import re
+import shutil
 import subprocess
+import tempfile
+import threading
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -240,15 +245,14 @@ def _prompt_depuis_messages(messages: list[dict]) -> str:
 class ModeleCLI:
     """Un modèle atteint par un client en ligne de commande (`agy`).
 
-    C'est la troisième voie, celle de l'abonnement quand l'API directe ne sert
-    pas le modèle. Mesuré le 09/12/2026 : `gemini-4-neon-high` répond **404**
-    par `v1internal:generateContent` comme par `:streamGenerateContent`, sur les
-    deux hôtes, alors que `agy --model gemini-4-neon-high --print` répond. Le
-    client porte la route (il a sa propre résolution de modèle et sa route
-    AICode) ; le harnais la remplace par un appel, même contrat `prier`.
+    En production avec `agy`, maintient un **processus persistant**
+    (`--input-format stream-json --output-format stream-json --print ""`)
+    lancé dans un dossier neutre (zéro hook externe, zéro démarrage à froid
+    entre les tours) avec **streaming en direct** (`text_delta`) et
+    préchauffage au démarrage (`prechauffer()`).
 
-    Le modèle reste interchangeable : `ModeleAPI` et `ModeleSimule` honorent le
-    même `Modele.prier`, et la boucle ne sait pas lequel elle prie.
+    Quand un `runner` est injecté (tests) ou pour un autre binaire, conserve
+    l'exécution directe par commande unique.
     """
 
     def __init__(
@@ -258,6 +262,7 @@ class ModeleCLI:
         effort: str = "",
         timeout: int = 300,
         runner: Optional[Runner] = None,
+        persistant: bool = True,
     ):
         self.commande = list(commande)
         self.model = model
@@ -265,17 +270,200 @@ class ModeleCLI:
         # `agy --effort none|low|medium|high|xhigh|max`.
         self.effort = effort
         self.timeout = timeout
-        self._runner: Runner = runner or _executer
+        self._runner: Optional[Runner] = runner
+        self._persistant = persistant and runner is None and self._est_agy()
+        self._lock = threading.Lock()
+        self._proc: Optional[subprocess.Popen] = None
+        self._dossier_neutre: Optional[Path] = None
+        self._tours_session = 0
+        if self._persistant:
+            atexit.register(self.fermer)
 
-    def prier(self, messages: list[dict]) -> str:
+    def _est_agy(self) -> bool:
+        return bool(self.commande) and Path(self.commande[0]).name == "agy"
+
+    def _commande_persistante(self) -> list[str]:
+        cmd = [
+            *self.commande,
+            "--model",
+            self.model,
+            "--disable-slash-commands",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--print",
+            "",
+        ]
+        if self.effort:
+            cmd += ["--effort", self.effort]
+        return cmd
+
+    def _assurer_processus(self) -> subprocess.Popen:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        self._fermer_interne()
+        self._dossier_neutre = Path(tempfile.mkdtemp(prefix="golem-agy-"))
+        try:
+            self._proc = subprocess.Popen(
+                self._commande_persistante(),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+                cwd=str(self._dossier_neutre),
+            )
+        except OSError as exc:
+            self._fermer_interne()
+            raise ModeleError(f"{self.commande[0]} introuvable : {exc}") from exc
+        self._tours_session = 0
+        return self._proc
+
+    def prechauffer(self) -> None:
+        """Démarre le processus `agy` persistant en silence dès l'ouverture."""
+        if not self._persistant or not self.model:
+            return
+        with self._lock:
+            try:
+                self._assurer_processus()
+            except ModeleError:
+                pass
+
+    def _fermer_interne(self) -> None:
+        proc = self._proc
+        self._proc = None
+        self._tours_session = 0
+        if proc is not None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        if self._dossier_neutre is not None:
+            shutil.rmtree(self._dossier_neutre, ignore_errors=True)
+            self._dossier_neutre = None
+
+    def fermer(self) -> None:
+        """Ferme proprement le processus persistant et son dossier temporaire."""
+        with self._lock:
+            self._fermer_interne()
+
+    def _message_pour_session(self, messages: list[dict]) -> str:
+        """Premier tour : constitution complète ; tours suivants : delta seul."""
+        if self._tours_session == 0 or not messages:
+            return _prompt_depuis_messages(messages)
+        dernier = messages[-1]
+        return str(dernier.get("content", ""))
+
+    def _prier_persistant(
+        self,
+        messages: list[dict],
+        sur_delta: Optional[Callable[[str], None]] = None,
+    ) -> str:
+        with self._lock:
+            for tentative in range(2):
+                proc = self._assurer_processus()
+                contenu = self._message_pour_session(messages)
+                paquet = json.dumps(
+                    {
+                        "event": "user",
+                        "message": {"role": "user", "content": contenu},
+                    },
+                    ensure_ascii=False,
+                )
+                try:
+                    assert proc.stdin is not None and proc.stdout is not None
+                    proc.stdin.write(paquet + "\n")
+                    proc.stdin.flush()
+                except OSError:
+                    self._fermer_interne()
+                    if tentative == 0:
+                        continue
+                    raise ModeleError("connexion perdue avec le client agy")
+
+                morceaux: list[str] = []
+                reponse_finale: Optional[str] = None
+                erreur_statut: Optional[str] = None
+                while True:
+                    ligne = proc.stdout.readline()
+                    if not ligne:
+                        break
+                    try:
+                        ev = json.loads(ligne)
+                    except json.JSONDecodeError:
+                        continue
+                    nom_ev = ev.get("event")
+                    if nom_ev == "step_update":
+                        su = ev.get("step_update") or {}
+                        if su.get("step_type") == "agent_response":
+                            delta = su.get("text_delta") or ""
+                            if delta:
+                                morceaux.append(delta)
+                                if sur_delta is not None:
+                                    try:
+                                        sur_delta(delta)
+                                    except Exception:
+                                        pass
+                    elif nom_ev == "result":
+                        res = ev.get("result") or {}
+                        if res.get("status") == "ERROR":
+                            erreur_statut = (
+                                res.get("error")
+                                or res.get("response")
+                                or "erreur inconnue d'agy"
+                            )
+                        else:
+                            reponse_finale = res.get("response") or "".join(morceaux)
+                        break
+
+                if erreur_statut is not None:
+                    self._fermer_interne()
+                    raise ModeleError(f"agy a échoué : {str(erreur_statut)[:200]}")
+                if reponse_finale is not None:
+                    texte = reponse_finale.strip()
+                    if not texte:
+                        raise ModeleError("le client n'a rendu aucun texte")
+                    self._tours_session += 1
+                    return texte
+
+                err_txt = ""
+                try:
+                    if proc.stderr is not None:
+                        err_txt = proc.stderr.read().strip()[:200]
+                except OSError:
+                    pass
+                self._fermer_interne()
+                if tentative == 0:
+                    continue
+                raise ModeleError(
+                    f"le client agy s'est arrêté : {err_txt or 'fin de flux'}"
+                )
+        raise ModeleError("le client agy n'a pas répondu")
+
+    def prier(
+        self,
+        messages: list[dict],
+        sur_delta: Optional[Callable[[str], None]] = None,
+    ) -> str:
         if not self.model:
             raise ModeleError("aucun modèle nommé : --modele-nom ou GOLEM_MODELE")
+        if self._persistant:
+            return self._prier_persistant(messages, sur_delta=sur_delta)
+        runner = self._runner or _executer
         appel = [*self.commande, "--model", self.model, "--print",
                  _prompt_depuis_messages(messages)]
         if self.effort:
             appel += ["--effort", self.effort]
         try:
-            code, sortie, erreur = self._runner(appel, self.timeout)
+            code, sortie, erreur = runner(appel, self.timeout)
         except subprocess.TimeoutExpired:
             raise ModeleError(f"{self.commande[0]} n'a pas rendu de réponse en {self.timeout} s")
         except OSError as exc:
@@ -495,6 +683,7 @@ class BoucleAgent:
         seuil_debordement: int = 20000,
         journal: Optional[Callable[[str], None]] = None,
         capteur: Optional["Capteur"] = None,
+        sur_delta: Optional[Callable[[str], None]] = None,
     ):
         self.harnais = harnais
         self.modele = modele
@@ -502,9 +691,21 @@ class BoucleAgent:
         self.max_tours = max_tours
         self.seuil_debordement = seuil_debordement
         self._journal = journal
+        self._sur_delta = sur_delta
         self.capteur = capteur if capteur is not None else Capteur()
         self._observations: list[str] = []
         self._debordements = 0  # les débordements absorbés par un tikkun
+
+    def _prier_modele(self, messages: list[dict]) -> str:
+        """Appelle `modele.prier`, en lui passant `sur_delta` s'il le supporte."""
+        if self._sur_delta is not None:
+            try:
+                sig = inspect.signature(self.modele.prier)
+                if "sur_delta" in sig.parameters:
+                    return self.modele.prier(messages, sur_delta=self._sur_delta)
+            except (TypeError, ValueError):
+                pass
+        return self.modele.prier(messages)
 
     # ── Le prompt de la constitution ──────────────────────────────
 
@@ -560,7 +761,7 @@ class BoucleAgent:
         for tour in range(1, self.max_tours + 1):
             self._journaler(f"[tour {tour}] prière au modèle")
             try:
-                reponse = self.modele.prier(messages)
+                reponse = self._prier_modele(messages)
             except ModeleError as exc:
                 self._journaler(f"[tour {tour}] échec : {exc}")
                 return self._echouer(tour, str(exc), "gevurah")
