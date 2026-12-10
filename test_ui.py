@@ -48,18 +48,18 @@ class TestAnalyseDuJournal(unittest.TestCase):
         self.assertIsNone(analyser_journal("ligne sans marqueur"))
 
     def test_la_reflexion_est_reconnue(self):
-        carte = analyser_journal("[tour 1] prière au modèle")
+        carte = analyser_journal("[tour 1] demande au modèle")
         self.assertEqual(carte["type"], "reflexion")
         self.assertEqual(carte["tour"], 1)
 
     def test_un_appel_do_utilise_le_langage_courant(self):
-        carte = analyser_journal("[tour 2] outil ecrire → écrit 107 octets")
+        carte = analyser_journal("[tour 2] outil ecrire : écrit 107 octets")
         self.assertEqual(carte["type"], "outil")
         self.assertEqual(carte["vase"], "écriture")
         self.assertIn("écrit 107 octets", carte["resultat"])
 
     def test_le_debordement_absorbe_devient_une_note_discrete(self):
-        carte = analyser_journal("[tour 3] débordement absorbé : vessel élargi")
+        carte = analyser_journal("[tour 3] contexte étendu : place trouvée")
         self.assertEqual(carte["type"], "note")
 
 

@@ -1003,7 +1003,7 @@ class BoucleAgent:
             )
         if golem.statut == StatutGolem.DEBORDANT:
             # Niveau 6 : le vessel se répare tout seul, avant la mission.
-            self._journaler("[entrée] vessel débordant : tikkun automatique")
+            self._journaler("[entrée] contexte saturé : réparation en cours")
             self.tikkun_du_vessel()
         if golem.statut == StatutGolem.FORME:
             golem.activer()  # la mission est le Nom qui active le golem
@@ -1013,7 +1013,7 @@ class BoucleAgent:
             {"role": "user", "content": tache},
         ]
         for tour in range(1, self.max_tours + 1):
-            self._journaler(f"[tour {tour}] prière au modèle")
+            self._journaler(f"[tour {tour}] demande au modèle")
             try:
                 reponse = self._prier_modele(messages)
             except ModeleError as exc:
@@ -1036,8 +1036,8 @@ class BoucleAgent:
                 self.tikkun_du_vessel()
                 self.seuil_debordement = int(self.seuil_debordement * 1.5)
                 self._journaler(
-                    f"[tour {tour}] débordement absorbé : vessel élargi à "
-                    f"{self.seuil_debordement}, vessel et mochin rectifiés"
+                    f"[tour {tour}] contexte étendu : place trouvée jusqu’à "
+                    f"{int(self.seuil_debordement)}, capacité et mémoire rectifiées"
                 )
 
             if reponse.startswith("FIN:"):
@@ -1059,13 +1059,16 @@ class BoucleAgent:
                     except Exception as exc:  # erreur de l'outil, pas de la boucle
                         observation = f"erreur de l'outil : {exc}"
                     self._observations.append(observation)
-                    self._journaler(f"[tour {tour}] outil {nom} → {_couper(observation)}")
+                    self._journaler(f"[tour {tour}] outil {nom} : {_couper(observation)}")
                 messages.append({"role": "assistant", "content": reponse})
                 messages.append({"role": "user", "content": f"OBSERVATION: {observation}"})
                 continue
 
             # Ni OUTIL ni FIN : le texte brut est pris pour une réponse finale.
-            self._journaler(f"[tour {tour}] réponse sans marqueur, prise pour FIN")
+            self._journaler(
+                "[tour ] pas de marqueu : "
+                "la réponse lt la tche."
+            )
             return self._clore(tour, reponse.strip())
 
         return self._echouer(
@@ -1083,10 +1086,10 @@ class BoucleAgent:
         """
         verdict = self.capteur.verifier(texte, self._observations)
         if verdict.tenu:
-            self._journaler(f"[tour {tour}] FIN tenue par le capteur")
+            self._journaler(f"[tour {tour}] fin acceptée")
             return self._rapport(termine=True, reponse=texte, tours=tour)
         motifs = " ; ".join(verdict.motifs)
-        self._journaler(f"[tour {tour}] le capteur refuse la FIN : {motifs}")
+        self._journaler(f"[tour {tour}] la fin est refusée : {motifs}")
         return self._echouer(tour, f"capteur : {motifs}", "yesod")
 
     def tikkun_du_vessel(self) -> None:

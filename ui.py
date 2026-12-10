@@ -128,20 +128,20 @@ def est_commande_update(texte: str) -> bool:
 def analyser_journal(ligne: str) -> dict | None:
     """Décomposer une ligne du journal de la boucle en carte d'écran.
 
-    Retourne None si la ligne n'est pas un événement d'écran. Les types :
-    * ``reflexion`` : le modèle réfléchit (tour N) ;
-    * ``outil``     : un outil est appelé (nom en langage courant, résultat) ;
-    * ``note``      : événement discret (contexte étendu, permission).
+    Le journal parle le langage du client (runtime.py émet, cet analyse) :
+    « demande au modèle », « le modèle répond », « outil écrire : … »,
+    « fin acceptée », « contexte étendu ». Retourne None si la ligne n'est
+    pas un événement d'écran.
     """
     match = _JOURNAL.match(ligne)
     if not match:
         return None
     tour, reste = match.groups()
-    if reste.startswith("prière au modèle") or reste.startswith(
-        "le modèle répond"
-    ) or reste.startswith("FIN tenue par"):
+    if (reste.startswith("demande au modèle")
+            or reste.startswith("le modèle répond")
+            or reste.startswith("fin acceptée")):
         return {"type": "reflexion", "tour": int(tour)}
-    match = re.match(r"outil (\w+) → (.*)$", reste, re.DOTALL)
+    match = re.match(r"outil (\w+) [:→] (.*)$", reste, re.DOTALL)
     if match:
         return {
             "type": "outil",
@@ -149,13 +149,11 @@ def analyser_journal(ligne: str) -> dict | None:
             "vase": etiquette_outil(match.group(1)),
             "resultat": match.group(2),
         }
-    if reste.startswith("débordement absorbé"):
+    if reste.startswith("contexte étendu"):
         return {
             "type": "note",
             "texte": "contexte étendu pour tenir la conversation",
         }
-    if reste.startswith("permission refusée") or reste.startswith("golem :"):
-        return {"type": "note", "texte": reste}
     return {"type": "note", "texte": reste}
 
 

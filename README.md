@@ -1,4 +1,13 @@
-# Golem — le harnais kabbalistique
+# Golem — l'agent autonome
+
+> **Le vocabulaire (règle, 11/12/2026).** Golem s'inspire de la Kabbale à
+> 100 %, mais dans son *code* seulement : `noyau.py` et `partzufim.py` portent
+> les noms de la source. Le client ne voit jamais cette source ; un seul module
+> la rend en langage courant, `lexique.py`, et `test_lexique.py` verrouille
+> qu'aucun mot de la source n'atteint l'écran. Ce que le client lit :
+> « maturation : niveau 1/5 · mémoire des faits », « état : actif »,
+> « alignement : tenu », « réparations : 0 », « capacité cognitive :
+> intermédiaire », « leçon tirée d'un échec ».
 
 Le noyau du harnais **Golem**, construit le 08/12/2026 ; son plumbing de
 runtime (09/12/2026, Option A : Golem est un véritable harnais autonome, au
@@ -326,7 +335,25 @@ réelle), la mémoire reliée à la maturation ✅ (niveau 8), l'expérience d'u
 Les pas suivants sont la V1.1 (bac à sable de `executer`, plugins, Orca comme
 porte) puis la V2 (`golem serve`, l'ACP).
 
-### Les portes (voies d'usage)
+## La V1 (commencée le 11/12)
+
+1. **`lexique.py`** : la table qui rend chaque pièce du harnais en langage
+   courant, verrouillée par `test_lexique.py`. Terminal, écran et constitution
+   au modèle passent tous par elle. **Fait.**
+2. **Le journal parle la langue du client** : `runtime.py` écrit « demande au
+   modèle », « outil écrire : … », « fin acceptée », « contexte étendu » ;
+   `ui.analyser_journal` lit ces mêmes mots. **Fait.**
+3. **`golem serve` : le protocole client-agent (ACP)**. À faire. Golem devient
+   pilotable par un client quelconque (Zed, le bouton Golem, Orca) ; c'est ce
+   que Hermès Agent n'a pas.
+4. **Le bac à sable de `executer`**. À faire : une commande part dans un dossier
+   déclaré, avec ce qui y est lu et écrit. C'est ce qui rend l'agent vraiment
+   autonome.
+
+**Le sceau de la V1** : une course réelle tenue sur l'abonnement Google, puis
+le tag `v1.0`.
+
+### Les portes (voies d'uso
 
 - **Orca** (`stablyai/orca`, dépôt officiel) : pilote **tout agent CLI**
   (« if it runs in a terminal, it runs in Orca »). Golem n'aurait rien à

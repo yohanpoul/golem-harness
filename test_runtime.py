@@ -336,7 +336,7 @@ class TestBoucleAgent(unittest.TestCase):
         harnais = _harnais()
         boucle = self._boucle(harnais, ["FIN: clos"], journal=journal.append)
         boucle.tourner("Clos.")
-        self.assertTrue(any("prière au modèle" in ligne for ligne in journal))
+        self.assertTrue(any("demande au modèle" in ligne for ligne in journal))
         self.assertTrue(any("FIN" in ligne for ligne in journal))
 
     def test_reponse_sans_marqueur_est_prise_pour_finale(self):
@@ -517,7 +517,7 @@ class TestCLI(unittest.TestCase):
                 "--etat", str(chemin_etat), "--max-tours", "3",
             ])
         self.assertEqual(code2, 0)
-        self.assertIn("golem repris", sortie2.getvalue())
+        self.assertIn("course reprise de", sortie2.getvalue())
 
     def test_sans_tache_ni_demo_le_cli_s_outille(self):
         sortie = io.StringIO()

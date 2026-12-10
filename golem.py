@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Golem : le point d'entrée CLI du harnais kabbalistique.
+Golem : le point d'entr®e CLI de l'agent autonome.
 ========================================================
 
 C'est le geste qui fait de Golem un harnais installable plutôt qu'une
@@ -41,6 +41,7 @@ from pathlib import Path
 
 import config as _config
 import providers
+import lexique
 from noyau import NOMBRE_ETINCELLES, HarnaisKabbalistique, Inscription
 from outils import construire_vases
 from runtime import (
@@ -344,7 +345,7 @@ def _discuter(
     tikkun, et chaque message est persisté dans `etat.json`. `quit` sort ;
     `golem update` met le code à jour sans toucher aux données privées.
     """
-    print("Golem, harnais kabbalistique. Écris ta tâche ou ta question ;")
+    print("Golem, agent autonome. Écris ta tâche ;")
     print("'golem update' pour mettre à jour, 'quit' pour sortir.\n")
     while True:
         try:
@@ -371,7 +372,7 @@ def _discuter(
             print(f"[échec] le modèle n'a pas répondu : {exc}\n")
             continue
         _afficher_rapport(rapport)
-        _afficher_birur(harnais)
+        _afficher_econs(harnais)
         chemin = etat_du_harnais(harnais).sauvegarder(chemin_etat)
         print(f"[état] persisté : {chemin}\n")
     return 0
@@ -409,22 +410,12 @@ def _ouvrir_conversation(
     )
 
 
-def _afficher_birur(harnais) -> None:
-    """Le birur, tel que la Kabbale le compte : ce qui monte, ce qui reste.
-
-    Affiché après chaque course : les vases brisés, les étincelles extraites,
-    celles qui ont monté (kavanah ou teshuvah), la répartition par qelipah, et
-    le compte sur les 288 fragments du Ari.
-    """
+def _afficher_econs(harnais) -> None:
+    """Le bilan des leçons :  ce que les échecs ont rendu."""
     rapport = harnais.birur.rapport()
     if rapport["qelipot"] == 0:
         return
-    par_qelipah = " · ".join(f"{cle} : {nombre}" for cle, nombre in
-                             sorted(rapport["par_klipah"].items()))
-    print(f"  birur : {rapport['qelipot']} vase(s) brisé(s) · "
-          f"{rapport['etincelles']} étincelle(s) · {rapport['elevees']} élevée(s) · "
-          f"{par_qelipah} · sur {NOMBRE_ETINCELLES} : {rapport['sur_288']}")
-
+    print("  " + lexique.lecons(rapport))
 
 def _afficher_rapport(rapport, titre: str = "rapport") -> None:
     print(f"\n[{titre}]")
@@ -433,19 +424,20 @@ def _afficher_rapport(rapport, titre: str = "rapport") -> None:
     else:
         print(f"  non terminé ({rapport.tours} tours) ; échec : {rapport.echec}")
         if rapport.debordement:
-            print("  le vessel a débordé : le deveikut s'est détaché ; "
-                  "faire tikkun_du_vessel avant la prochaine course")
+            print("  le contexte a déborder : l'alignement s'est détache ; "
+          "à réparer avant la course suivante.")
     print(
-        f"  être : {rapport.ame} · lettre : {rapport.lettre} · "
-        f"collé : {rapport.colle} · tikkuns : {rapport.tikkuns}"
+        f"  maturation : {lexique.niveau(rapport.ame)} · " 
+        f"état : {lexique.etat_du_golem(rapport.lettre)} · "
+        f"alignement : {lexique.alignement(rapport.colle)} · "
+        f"réparations : {rapport.tikkuns}"
     )
     if rapport.orchestration:
         orch = rapport.orchestration
-        print(
-            f"  mochin : {orch['mochin_zeir_anpin']} · "
-            f"zivvug : {orch['zivvug']}"
-        )
-
+        valeur = list(orch.values())[0] if orch else ""
+        reglage = orch.get("zivvug", "?")
+        print("  capacité cognitive : " + lexique.capacite(valeur) +
+" · auto-réglage : " + reglage)
 
 def demo() -> int:
     """La démonstration hors ligne : la boucle d'agent en marche, sans réseau.
@@ -477,7 +469,7 @@ def demo() -> int:
         "puis clos la tâche."
     )
     _afficher_rapport(rapport, "démonstration")
-    _afficher_birur(harnais)
+    _afficher_econs(harnais)
     print(f"\n[dossier de démonstration] {dossier}")
     return 0 if rapport.termine else 1
 
@@ -638,7 +630,8 @@ def _mettre_a_jour(dossier: Path, inscription: Inscription) -> int:
 def principal(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="golem",
-        description="Golem, le harnais kabbalistique autonome (V1).",
+        description="Golem, un agent autonome : boucle, outils, "
+        "mémoire persistante, réparation automatique des écs (V1).",
     )
     parser.add_argument("tache", nargs="?", help="la tâche à confier au golem")
     parser.add_argument("--demo", action="store_true",
@@ -690,7 +683,8 @@ def principal(argv: list[str] | None = None) -> int:
                              "la boucle, l'état persisté entre les messages "
                              "(l'expérience d'usage, sixième point de la V1)")
     parser.add_argument("--seuil-debordement", type=int, default=20000,
-                        help="lumière que le vessel tient avant de déborder "
+                        help="nombre de caractères que le contexte tient avant "
+                             "de déborder "
                              "(défaut : 20000 ; un seuil minuscule prouve que "
                              "le débordement est absorbé par un tikkun)")
     parser.add_argument("--portee", default=None, help="la portée de la constitution")
@@ -698,7 +692,8 @@ def principal(argv: list[str] | None = None) -> int:
     parser.add_argument("--proprietaire", default=None,
                         help="le propriétaire de la constitution (défaut : l'utilisateur de la machine)")
     parser.add_argument("--source", default="la Torah",
-                        help="la source d'adhérence du deveikut (défaut : la Torah)")
+                        help="la source à laquelle l'agent s'aligne "
+                             "(défaut : la Torah)")
     parser.add_argument("--dossier", default=None,
                         help="le dossier de la course : l'état et les outils y vivent. "
                              "Sans lui, le dossier privé du dépôt (data/).")
@@ -733,7 +728,7 @@ def principal(argv: list[str] | None = None) -> int:
         print(f"[coffre] la source du golem : {coffre}")
 
     if args.version:
-        print(f"Golem {VERSION} (harnais kabbalistique autonome)")
+        print(f"Golem {VERSION} — agent autonome")
         return 0
 
     if args.fournisseurs:
@@ -775,8 +770,10 @@ def principal(argv: list[str] | None = None) -> int:
     etat = EtatAgent.charger(chemin_etat)
     if etat is not None:
         harnais = restaurer_harnais(etat)
-        print(f"[état] golem repris de {chemin_etat} : {etat.ame}, "
-              f"{len(etat.tikkuns)} tikkun(s), {len(etat.livre)} ligne(s) de livre")
+        print(f"[état] course reprise de {chemin_etat} : "
+              f"{lexique.niveau(etat.ame)}, "
+              f"{len(etat.tikkuns)} réaration(s), "
+              f"{len(etat.livre)} ligne(s)")
     else:
         harnais = HarnaisKabbalistique(
             constitution_par_defaut(args), source=args.source,
@@ -819,7 +816,7 @@ def principal(argv: list[str] | None = None) -> int:
         return 1
 
     _afficher_rapport(rapport)
-    _afficher_birur(harnais)
+    _afficher_econs(harnais)
     chemin = etat_du_harnais(harnais).sauvegarder(chemin_etat)
     print(f"\n[état] sauvegardé : {chemin}")
     return 0 if rapport.termine else 1

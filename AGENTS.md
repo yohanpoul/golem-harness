@@ -74,8 +74,22 @@ la teshuvah *ilaah* ; le Kuntres Acharon dit que la montée des étincelles se
 fait « par l'acte et la parole ». Donc l'être ne monte que sur une rupture
 réelle **et** avec kavanah : sans kavanah, le vase se répare et l'âme reste.
 
+## La règle du vocabulaire
+
+Golem s'inspire de la Kabbale juive à 100 % pour sa structure, son
+raisonnement et sa construction, mais le client ne voit jamais cette source.
+C'est un harnais d'IA pour les mêmes clients qu'Hermès Agent ou Claude Code,
+pas un harnais spirituel : tout ce que le client lit (README, écran,
+terminal, messages) est en termes courants, comme chez Hermès
+Agent : « mémoire étagée », « état de l'agent », « réparation
+automatique ». Zéro mot kabbalistique visible ; la structure kabbalistique vit
+dans le code (`noyau.py`, `partzufim.py`) et se dit en langage courant.
+Versions : V1 puis V2, pas de V1.1 (Yohan, 11/12/2026).
+
 ## Ce qui vient ensuite
 
-- **V1.1** : bac à sable de `executer`, plugins, Orca comme porte gratuite.
-- **V2** : `golem serve` (ACP), quand Orca ou un autre client le demandera.
-- **Le fond** : étendre la maturation, niveau par niveau, jusqu'à V100.
+- **V2 (en cours)** : `golem serve` (l'ACP) pour piloter le golem depus
+  Zed ou tout client standard ; bac à sande d'`executer`; Orca
+  comme porte gratuit ; tous les mots visibles traduits en langage courant.
+- **V3** : plugins, quand unbesoinconcret se fera jour.
+- **Le fond** : étendre la maturation, niveaux par niveaux, jusqu'à V1.
