@@ -1031,7 +1031,7 @@ class BoucleAgent:
             f"Source d'adhérence (deveikut) : {self.harnais.deveikut.source}\n"
             f"Permissions : {', '.join(inscription.permissions) or 'aucune'}\n"
             f"Ton mochin (capacité cognitive, les partzufim) : {mochin}\n"
-            f"Outils disponibles :\n{self.outils.decrire}\n"
+            f"Outils disponibles :\n{self.outils.decrire()}\n"
             f"Style de réponse : toujours en langage courant, pour tout \n"
             f"le monde. Jamais de vocabulaire cabalistique à l'écran \n"
             f"(ni vessel, ni deveikut, ni tikkun) : ces noms vivent dans \n"

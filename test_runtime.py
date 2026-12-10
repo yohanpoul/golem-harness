@@ -157,6 +157,19 @@ class TestOutils(unittest.TestCase):
         with self.assertRaises(OutilInconnu):
             self.outils.appeler("voler", {})
 
+    def test_le_prompt_de_constitution_nomme_les_outils(self):
+        """11/12, course réelle : la constitution envoyait `Outils.decrire`,
+        la méthode sans parenthèses ; le modèle répondait « <bound method
+        Outils.decrire …> » et ne connaissait pas ses outils. Le prompt doit
+        contenir les noms, jamais une référence de méthode."""
+        harnais = _harnais()
+        boucle = BoucleAgent(harnais, ModeleSimule(["FIN: clos"]), self.outils,
+                             journal=None)
+        prompt = boucle.prompt_constitution()
+        self.assertIn("lire", prompt)
+        self.assertIn("ecrire", prompt)
+        self.assertNotIn("bound method", prompt)
+
     def test_decrire_donne_les_noms_des_outils(self):
         description = self.outils.decrire()
         self.assertIn("lire", description)
