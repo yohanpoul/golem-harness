@@ -20,6 +20,7 @@ from ui import (
     calculer_pourcentage_contexte,
     construire_carte_outils,
     construire_jauge_contexte,
+    est_commande_update,
     etiquette_outil,
     formater_ligne_action,
     texte_rapport,
@@ -116,6 +117,76 @@ class TestInterfaceVersion4(unittest.TestCase):
         self.assertNotIn("run_worker(self._tourner(", source)
         self.assertIn("functools.partial(self._tourner, texte)", source)
         self.assertIn("exclusive=True", source)
+
+
+class TestMiseAJourPlugAndPlay(unittest.TestCase):
+    """Teste la détection de `golem update` et la mise à jour par archive sans `.git`."""
+
+    def test_detection_commande_update(self):
+        for ok in ("golem update", "Golem   Update", "/update", "  /UPDATE ", "golem --update"):
+            self.assertTrue(est_commande_update(ok), ok)
+        for non in ("bonjour", "explique golem update", "update moi ça", ""):
+            self.assertFalse(est_commande_update(non), non)
+
+    def test_mise_a_jour_sans_git_par_archive_preserve_data(self):
+        import io
+        import tarfile
+        from golem import Inscription, executer_mise_a_jour
+
+        racine = Path(tempfile.mkdtemp(prefix="golem-client-"))
+        data = racine / "data"
+        (data / "memoire").mkdir(parents=True)
+        (racine / "ui.py").write_text('VERSION = "ANCIEN"\n', encoding="utf-8")
+        (racine / "golem.py").write_text('# ancien\n', encoding="utf-8")
+        (data / "etat.json").write_text('{"ame": "NEFESH"}', encoding="utf-8")
+        (data / "memoire" / "MEMORY.md").write_text("souvenir privé précieux\n", encoding="utf-8")
+
+        archive = Path(tempfile.mkdtemp(prefix="golem-arch-")) / "main.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            for nom, contenu in [
+                ("golem-harness-main/ui.py", b'VERSION = "NOUVEAU"\n'),
+                ("golem-harness-main/golem.py", b"# nouveau\n"),
+            ]:
+                info = tarfile.TarInfo(nom)
+                info.size = len(contenu)
+                tar.addfile(info, io.BytesIO(contenu))
+
+        ok, msg = executer_mise_a_jour(
+            data,
+            Inscription(portee="test", permissions=["lire"], duree="test", proprietaire="client"),
+            racine=racine,
+            archive_url=str(archive),
+        )
+        self.assertTrue(ok, msg)
+        self.assertIn("NOUVEAU", (racine / "ui.py").read_text(encoding="utf-8"))
+        self.assertEqual((data / "etat.json").read_text(encoding="utf-8"), '{"ame": "NEFESH"}')
+        self.assertEqual(
+            (data / "memoire" / "MEMORY.md").read_text(encoding="utf-8"),
+            "souvenir privé précieux\n",
+        )
+
+    def test_archive_traversee_de_chemin_refusee(self):
+        import io
+        import tarfile
+        from golem import Inscription, executer_mise_a_jour
+
+        racine = Path(tempfile.mkdtemp(prefix="golem-sec-"))
+        data = racine / "data"
+        data.mkdir()
+        archive = Path(tempfile.mkdtemp(prefix="golem-bad-")) / "bad.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            info = tarfile.TarInfo("../echappe.py")
+            info.size = 4
+            tar.addfile(info, io.BytesIO(b"nope"))
+
+        ok, msg = executer_mise_a_jour(
+            data,
+            Inscription(portee="test", permissions=["lire"], duree="test", proprietaire="client"),
+            racine=racine,
+            archive_url=str(archive),
+        )
+        self.assertFalse(ok)
+        self.assertIn("interdit", msg)
 
 
 @unittest.skipUnless(TEXTUAL, "Textual absent : l'écran n'est pas testé")
@@ -229,6 +300,42 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.1)
             self.assertIn("● réponse depuis le thread.", self._salon(app))
             self.assertFalse(app._occupe)
+
+    async def test_golem_update_dans_la_conversation_sans_appeler_ia(self):
+        from golem import HarnaisKabbalistique, Inscription
+        from outils import construire_vases
+        from ui import GolemConversation
+
+        dossier = Path(tempfile.mkdtemp(prefix="golem-ui-upd-"))
+        harnais = HarnaisKabbalistique(
+            Inscription(portee="test", permissions=["lire"],
+                        duree="le test", proprietaire="test"),
+        )
+        # ModeleSimule vide : s'il était appelé, il planterait !
+        simule = ModeleSimule([])
+        boucle = BoucleAgent(
+            harnais, simule, construire_vases(dossier, lambda: simule),
+            journal=lambda ligne: None,
+        )
+        appels = []
+
+        def fausse_maj():
+            appels.append(True)
+            return True, "2 fichiers de code mis à jour ; données gardées à 100 %"
+
+        app = GolemConversation(
+            boucle, harnais, dossier / "etat.json", "simulé", sur_update=fausse_maj
+        )
+        async with app.run_test(size=(110, 32)) as pilot:
+            app.query_one("#saisie").load_text("golem update")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause(0.1)
+            salon = self._salon(app)
+            self.assertEqual(len(appels), 1)
+            self.assertIn("Mise à jour réussie", salon)
+            self.assertTrue(app._relancer_apres_sortie)
+            self.assertTrue((dossier / "etat.json").exists())
 
     @staticmethod
     def _texte(app, selector):

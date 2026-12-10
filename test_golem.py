@@ -175,12 +175,25 @@ class TestMiseAJour(unittest.TestCase):
         (self.donnees / "livre.md").write_text("# livre\nun souvenir\n", encoding="utf-8")
 
     def test_la_mise_a_jour_garde_les_donnees(self):
+        import io
+        import os
+        import tarfile
+
+        archive = self.dossier / "source-public.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            for nom in ("golem.py", "ui.py"):
+                contenu = (self.code / nom).read_bytes()
+                info = tarfile.TarInfo(f"golem-harness-main/{nom}")
+                info.size = len(contenu)
+                tar.addfile(info, io.BytesIO(contenu))
+
+        env = dict(os.environ, GOLEM_ARCHIVE_URL=str(archive))
         resultat = subprocess.run(
             ["python3", "golem.py", "--update", "--dossier", str(self.donnees)],
-            cwd=self.code, capture_output=True, text=True, timeout=90)
+            cwd=self.code, capture_output=True, text=True, timeout=90, env=env)
         self.assertEqual(resultat.returncode, 0, resultat.stdout + resultat.stderr)
         self.assertIn("données gardées à 100 %", resultat.stdout)
-        self.assertIn("n'est pas un dépôt git", resultat.stdout)
+        self.assertIn("fichiers de code mis à jour depuis le dépôt public", resultat.stdout)
         self.assertTrue((self.donnees / "etat.json").is_file())
         self.assertIn("un souvenir",
                       (self.donnees / "livre.md").read_text(encoding="utf-8"))

@@ -27,9 +27,11 @@ import functools
 import os
 import re
 import subprocess
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Callable, Optional
 
 try:
     from textual.app import App, ComposeResult
@@ -110,6 +112,12 @@ PALETTES = {
 def etiquette_outil(nom: str) -> str:
     """Le nom d'un vase, dit en langage courant."""
     return ETIQUETTES_OUTILS.get(nom, nom)
+
+
+def est_commande_update(texte: str) -> bool:
+    """Reconnaît les commandes de mise à jour tapées dans la conversation."""
+    normalise = " ".join(texte.strip().lower().split())
+    return normalise in {"golem update", "/update", "golem --update"}
 
 
 def analyser_journal(ligne: str) -> dict | None:
@@ -424,6 +432,7 @@ def discuter_tui(
     harnais,
     chemin_etat: Path,
     modele_nom: str = "",
+    sur_update: Optional[Callable[[], tuple[bool, str]]] = None,
 ) -> int:
     """Ouvrir la conversation en écran plein cadre (Textual)."""
     if not TEXTUAL:
@@ -433,9 +442,12 @@ def discuter_tui(
         harnais,
         Path(chemin_etat),
         modele_nom,
+        sur_update=sur_update,
     )
     boucle._journal = app._journal
     app.run()
+    if app._relancer_apres_sortie:
+        os.execv(sys.executable, [sys.executable, *sys.argv])
     return 0
 
 
@@ -457,12 +469,15 @@ class GolemConversation(App):
         harnais,
         chemin_etat: Path,
         modele_nom: str,
+        sur_update: Optional[Callable[[], tuple[bool, str]]] = None,
     ) -> None:
         super().__init__()
         self.boucle = boucle
         self.harnais = harnais
         self.chemin_etat = chemin_etat
         self.modele_nom = modele_nom or "modèle simulé"
+        self._sur_update = sur_update
+        self._relancer_apres_sortie = False
         self._occupe = False
         self._clair = False
         self._actions_tour: list[dict] = []
@@ -535,8 +550,7 @@ class GolemConversation(App):
             salon.write(
                 f"[{p['golem']}][b]●[/b][/] [b][{p['text']}]Golem[/][/] "
                 f"[{p['text']}]est prêt.[/] "
-                f"[{p['muted']}]Pose ta question ou confie une tâche ; "
-                f"Entrée pour envoyer.[/]\n"
+                f"[{p['muted']}]Pose ta question, confie une tâche, ou tape « golem update » pour mettre à jour.[/]\n"
             )
         elif kind == "utilisateur":
             salon.write(
@@ -570,6 +584,11 @@ class GolemConversation(App):
                 )
                 salon.write(Group(en_tete, Markdown(reponse)))
                 salon.write("")
+        elif kind == "update_ok":
+            salon.write(
+                f"\n[{p['ok']}][b]✓ Mise à jour réussie[/b][/] "
+                f"[{p['text']}]{escape(entree['texte'])}[/]\n"
+            )
         elif kind == "inacheve":
             salon.write(
                 f"\n[{p['err']}][b]✗[/b] La course n'a pas abouti[/] "
@@ -592,6 +611,9 @@ class GolemConversation(App):
             return
         zone.text = ""
         self._ajouter_entree({"type": "utilisateur", "texte": texte})
+        if est_commande_update(texte):
+            self._lancer_mise_a_jour()
+            return
         self._occupe = True
         self._actions_tour = []
         self._debut_tour = time.monotonic()
@@ -604,6 +626,54 @@ class GolemConversation(App):
                 thread=True,
                 exclusive=True,
             )
+
+    def _lancer_mise_a_jour(self) -> None:
+        """Exécute la mise à jour depuis la conversation sans appeler le modèle IA."""
+        if self._sur_update is None:
+            self._ajouter_entree({
+                "type": "erreur",
+                "texte": "mise à jour non branchée sur cette session",
+            })
+            return
+        self._occupe = True
+        self._ajouter_entree({
+            "type": "note",
+            "texte": "récupération de la dernière version publique…",
+        })
+        self._texte_etat("mise à jour…")
+        if self.is_headless:
+            self._executer_update_worker()
+        else:
+            self.run_worker(
+                self._executer_update_worker,
+                thread=True,
+                exclusive=True,
+            )
+
+    def _executer_update_worker(self) -> None:
+        try:
+            ok, message = self._sur_update()
+        except Exception as exc:
+            self._emettre(self._clore_mise_a_jour, False, str(exc))
+            return
+        self._emettre(self._clore_mise_a_jour, ok, message)
+
+    def _clore_mise_a_jour(self, ok: bool, message: str) -> None:
+        self._occupe = False
+        if ok:
+            self._persister()
+            self._ajouter_entree({
+                "type": "update_ok",
+                "texte": f"{message}. Redémarrage sur la nouvelle version…",
+            })
+            self._texte_etat("redémarrage…")
+            self._relancer_apres_sortie = True
+            if not self.is_headless:
+                self.set_timer(0.6, self.exit)
+        else:
+            self._ajouter_entree({"type": "erreur", "texte": message})
+            self._texte_etat("échec mise à jour")
+            self.query_one("#saisie", TextArea).focus()
 
     def _tourner(self, texte: str) -> None:
         """Le tour complet de la boucle, hors thread principal."""

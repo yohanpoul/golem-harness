@@ -28,12 +28,15 @@ modèle (Claude, OpenRouter…) traverse le réseau, aller-retour.
 from __future__ import annotations
 
 import argparse
-import json
 import getpass
+import json
 import os
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import urllib.request
 from pathlib import Path
 
 import providers
@@ -58,6 +61,21 @@ ICI = Path(__file__).resolve().parent
 # Jamais commité (voir .gitignore) ; le dépôt public ne contient que le code.
 DATA = ICI / "data"
 ETAT_DEFAUT = DATA / "etat.json"
+
+# Source officielle du code public pour la mise à jour plug-and-play (même sans .git).
+ARCHIVE_PUBLIC_URL = (
+    "https://github.com/yohanpoul/golem-harness/archive/refs/heads/main.tar.gz"
+)
+EXTENSIONS_CODE = frozenset({".py", ".sh", ".md", ".html"})
+DOSSIERS_PRESERVES = frozenset(
+    {"data", ".git", ".env", ".venv", "venv", "__pycache__"}
+)
+
+
+def est_commande_update(texte: str) -> bool:
+    """Reconnaît les commandes de mise à jour tapées dans la conversation."""
+    normalise = " ".join(texte.strip().lower().split())
+    return normalise in {"golem update", "/update", "golem --update"}
 
 # Script de démonstration hors ligne : écrire un fichier, puis clore.
 DEMO_REPONSES = [
@@ -307,15 +325,21 @@ def _coffre_auto(dossier: Path) -> Path | None:
     return None
 
 
-def _discuter(boucle: "BoucleAgent", harnais, chemin_etat: Path) -> int:
+def _discuter(
+    boucle: "BoucleAgent",
+    harnais,
+    chemin_etat: Path,
+    sur_update=None,
+) -> int:
     """Discuter avec le golem : un message par tour de la boucle.
 
     L'expérience d'usage (le sixième point de la barre V1). Le golem garde son
     état entre les messages : la conversation continue, l'être monte par
-    tikkun, et chaque message est persisté dans `etat.json`. `quit` sort.
+    tikkun, et chaque message est persisté dans `etat.json`. `quit` sort ;
+    `golem update` met le code à jour sans toucher aux données privées.
     """
     print("Golem, harnais kabbalistique. Écris ta tâche ou ta question ;")
-    print("'quit' pour sortir. Chaque message est un tour de la boucle.\n")
+    print("'golem update' pour mettre à jour, 'quit' pour sortir.\n")
     while True:
         try:
             texte = input("toi> ").strip()
@@ -326,6 +350,15 @@ def _discuter(boucle: "BoucleAgent", harnais, chemin_etat: Path) -> int:
             continue
         if texte.lower() in {"quit", "exit", ":q"}:
             break
+        if est_commande_update(texte) and sur_update is not None:
+            print("[mise à jour] récupération de la dernière version publique…")
+            ok, message = sur_update()
+            print(f"[mise à jour] {message}\n")
+            if ok:
+                etat_du_harnais(harnais).sauvegarder(chemin_etat)
+                print("[mise à jour] redémarrage sur la nouvelle version…\n")
+                os.execv(sys.executable, [sys.executable, *sys.argv])
+            continue
         try:
             rapport = boucle.tourner(texte)
         except ModeleError as exc:
@@ -338,7 +371,13 @@ def _discuter(boucle: "BoucleAgent", harnais, chemin_etat: Path) -> int:
     return 0
 
 
-def _ouvrir_conversation(boucle, harnais, chemin_etat: Path, modele_nom: str) -> int:
+def _ouvrir_conversation(
+    boucle,
+    harnais,
+    chemin_etat: Path,
+    modele_nom: str,
+    sur_update=None,
+) -> int:
     """La conversation, à la hauteur des grands harnais.
 
     L'écran plein cadre (ui.py) d'abord : salon rendu, cartes
@@ -348,9 +387,10 @@ def _ouvrir_conversation(boucle, harnais, chemin_etat: Path, modele_nom: str) ->
     try:
         from ui import discuter_tui
     except ImportError:
-        return _discuter(boucle, harnais, chemin_etat)
+        return _discuter(boucle, harnais, chemin_etat, sur_update=sur_update)
     return discuter_tui(
-        boucle, harnais, chemin_etat, modele_nom)
+        boucle, harnais, chemin_etat, modele_nom, sur_update=sur_update
+    )
 
 
 def _afficher_birur(harnais) -> None:
@@ -436,49 +476,147 @@ def _inventaire(dossier: Path) -> dict[str, int]:
     }
 
 
-def _mettre_a_jour(dossier: Path, inscription: Inscription) -> int:
+def _remplacer_fichier_atomique(source: Path, destination: Path) -> None:
+    """Remplace destination par source sans fenêtre de fichier à moitié écrit."""
+    tmp = destination.with_name(f".{destination.name}.update.tmp")
+    shutil.copy2(source, tmp)
+    os.replace(tmp, destination)
+
+
+def _mettre_a_jour_par_archive(racine: Path, archive_url: str) -> tuple[bool, str]:
+    """Télécharge l'archive officielle du code public et met à jour les fichiers de code.
+
+    Inspiré de `update_cmd_zip.py` d'Hermès Agent : extraction isolée, contrôle
+    anti-traversée de chemin, remplacement atomique des seuls fichiers de code
+    à la racine, préservation stricte de `data/` et des dossiers privés.
+    """
+    with tempfile.TemporaryDirectory(prefix="golem-update-") as zone:
+        dossier_tmp = Path(zone)
+        archive_locale = dossier_tmp / "golem-public.tar.gz"
+        try:
+            if archive_url.startswith(("http://", "https://", "file://")):
+                req = urllib.request.Request(
+                    archive_url, headers={"User-Agent": "Golem-Updater/1.0"}
+                )
+                with urllib.request.urlopen(req, timeout=45) as rep:
+                    archive_locale.write_bytes(rep.read())
+            else:
+                shutil.copy2(Path(archive_url), archive_locale)
+        except Exception as exc:
+            return False, f"impossible de télécharger la mise à jour : {exc}"
+
+        extrait = dossier_tmp / "extrait"
+        extrait.mkdir()
+        try:
+            with tarfile.open(archive_locale, "r:gz") as tar:
+                membres_surs = []
+                for membre in tar.getmembers():
+                    if membre.issym() or membre.islnk():
+                        continue
+                    cible = (extrait / membre.name).resolve()
+                    if not str(cible).startswith(str(extrait.resolve())):
+                        return False, f"chemin interdit dans l'archive : {membre.name}"
+                    membres_surs.append(membre)
+                tar.extractall(extrait, members=membres_surs)
+        except Exception as exc:
+            return False, f"archive de mise à jour invalide : {exc}"
+
+        candidats = list(extrait.rglob("golem.py"))
+        if not candidats:
+            return False, "l'archive téléchargée ne contient pas golem.py"
+        source_racine = candidats[0].parent
+
+        copies = 0
+        for fichier in sorted(source_racine.iterdir()):
+            if not fichier.is_file():
+                continue
+            if fichier.name in DOSSIERS_PRESERVES or fichier.name.startswith("."):
+                continue
+            if fichier.suffix not in EXTENSIONS_CODE:
+                continue
+            _remplacer_fichier_atomique(fichier, racine / fichier.name)
+            copies += 1
+
+        if copies == 0:
+            return False, "aucun fichier de code trouvé dans l'archive"
+        return True, f"{copies} fichiers de code mis à jour depuis le dépôt public"
+
+
+def executer_mise_a_jour(
+    dossier: Path,
+    inscription: Inscription,
+    racine: Path | None = None,
+    archive_url: str | None = None,
+) -> tuple[bool, str]:
     """Met à jour le CODE d'une installation sans toucher à SES DONNÉES.
 
-    Même posture qu'Hermès Agent : le code vient du dépôt, les données vivent
-    à côté et ne sont jamais dans le dépôt. `git pull --ff-only`, puis la
-    ré-installation idempotente. L'inventaire des données est fait avant et
-    après : si un fichier a disparu, la mise à jour le dit et rend 1.
+    Deux voies (comme Hermès Agent) :
+    1. si le dossier est un dépôt Git avec un distant : `git pull --ff-only` ;
+    2. sinon : téléchargement de l'archive officielle du dépôt public GitHub
+       et remplacement atomique des fichiers de code uniquement.
+
+    Dans tous les cas, l'inventaire des données privées (`data/`) est comparé
+    avant et après : si un fichier a disparu, la mise à jour échoue.
     """
     avant = _inventaire(dossier)
-    racine = Path(__file__).resolve().parent
-    distants = subprocess.run(
-        ["git", "-C", str(racine), "remote"],
-        capture_output=True, text=True, timeout=30).stdout.split() if (racine / ".git").is_dir() else []
-    if (racine / ".git").is_dir() and not distants:
-        print("[mise à jour] pas de distant configuré : ce code est déjà la "
-              "version de référence ; les données sont réinstallées")
-    if (racine / ".git").is_dir() and distants:
+    racine_eff = Path(racine) if racine is not None else Path(__file__).resolve().parent
+    distants = (
+        subprocess.run(
+            ["git", "-C", str(racine_eff), "remote"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout.split()
+        if (racine_eff / ".git").is_dir()
+        else []
+    )
+
+    detail_code = ""
+    if (racine_eff / ".git").is_dir() and not distants:
+        detail_code = "ce code est déjà la version de référence locale"
+    elif (racine_eff / ".git").is_dir() and distants:
         ancien = subprocess.run(
-            ["git", "-C", str(racine), "describe", "--tags", "--always"],
-            capture_output=True, text=True, timeout=30).stdout.strip()
+            ["git", "-C", str(racine_eff), "describe", "--tags", "--always"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout.strip()
         pull = subprocess.run(
-            ["git", "-C", str(racine), "pull", "--ff-only"],
-            capture_output=True, text=True, timeout=120)
+            ["git", "-C", str(racine_eff), "pull", "--ff-only"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
         nouveau = subprocess.run(
-            ["git", "-C", str(racine), "describe", "--tags", "--always"],
-            capture_output=True, text=True, timeout=30).stdout.strip()
-        print(f"[mise à jour] version : {ancien} → {nouveau}")
+            ["git", "-C", str(racine_eff), "describe", "--tags", "--always"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout.strip()
         if pull.returncode != 0:
             detail = (pull.stdout + pull.stderr).strip()
-            print(f"[mise à jour] le pull a échoué : {detail}")
-            return 1
-    elif not (racine / ".git").is_dir():
-        print("[mise à jour] ce dossier n'est pas un dépôt git : "
-              "seules les données sont réinstallées ici")
+            return False, f"le pull git a échoué ({ancien}) : {detail}"
+        detail_code = f"version {ancien} → {nouveau}"
+    else:
+        url = archive_url or os.environ.get("GOLEM_ARCHIVE_URL") or ARCHIVE_PUBLIC_URL
+        ok_arch, detail_code = _mettre_a_jour_par_archive(racine_eff, url)
+        if not ok_arch:
+            return False, detail_code
+
     installer(dossier, inscription)
     apres = _inventaire(dossier)
     perdus = sorted(n for n in avant if n not in apres)
     garde = f"{len(apres)} fichier(s), {sum(apres.values())} octets"
     if perdus:
-        print(f"[mise à jour] données gardées : {garde} ; PERDUS : {perdus}")
-        return 1
-    print(f"[mise à jour] données gardées à 100 % : {garde}")
-    return 0
+        return False, f"données gardées : {garde} ; PERDUS : {perdus}"
+    return True, f"{detail_code} ; données gardées à 100 % ({garde})"
+
+
+def _mettre_a_jour(dossier: Path, inscription: Inscription) -> int:
+    """Point d'entrée CLI de `--update` et `golem update`."""
+    ok, message = executer_mise_a_jour(dossier, inscription)
+    print(f"[mise à jour] {message}")
+    return 0 if ok else 1
 
 
 def principal(argv: list[str] | None = None) -> int:
@@ -575,7 +713,7 @@ def principal(argv: list[str] | None = None) -> int:
     if args.demo:
         return demo()
 
-    if args.update:
+    if args.update or (not args.chat and args.tache and args.tache.strip().lower() == "update"):
         return _mettre_a_jour(dossier_course, constitution_par_defaut(args))
 
     if args.install:
@@ -632,10 +770,15 @@ def principal(argv: list[str] | None = None) -> int:
             seuil_debordement=args.seuil_debordement,
         )
         if args.chat:
+            inscription_courante = constitution_par_defaut(args)
             return _ouvrir_conversation(
-                boucle, harnais,
+                boucle,
+                harnais,
                 chemin_etat,
                 getattr(modele, "model", ""),
+                sur_update=lambda: executer_mise_a_jour(
+                    dossier_course, inscription_courante
+                ),
             )
         rapport = boucle.tourner(args.tache)
     except ModeleError as exc:
