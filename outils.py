@@ -47,12 +47,17 @@ LIMITE_RESULTATS = 40
 # Les tours accordés à un enfant délégué : moins que le parent, car l'enfant
 # reçoit une tâche déjà découpée (comme `max_iterations` chez Hermès).
 TOURS_ENFANT_PAR_DEFAUT = 6
+# Le nombre de fichiers qu'un inventaire de bac à sable peut suivre. Au-delà,
+# la trace s'arrête : elle guide le modèle, elle ne doit pas engloutir
+# l'observation (même logique que LIMITE_RESULTATS).
+LIMITE_INVENTAIRE = 200
+
 
 
 def _relatif(fichier: Path, racines: list[Path]) -> str:
     """Le chemin d'un fichier trouvé, relatif à la racine où il a été vu.
 
-    Sans cette fonction, un fichier lu dans la source s'afficherait avec un
+    Sans cette fonction, un fichier lu dans la source s'affichierait avec un
     chemin relatif à la racine du golem et semblerait introuvable.
     """
     for une_racine in racines:
@@ -108,7 +113,58 @@ def construire_vases(
             return [(base / chemin).resolve()]
         return list(racines)
 
-    # ── Vase 1, nefesh : lire ──────────────────────────────────────
+    # ── Le bac à sable : la racine du golem est la seule aire de jeu
+    #
+    # Une commande ne sort pas du projet. Un `workdir` qui en sort rend une
+    # phrase, jamais un silence : le modèle doit savoir que son geste a été
+    # retenu. C'est le même geste que la constitution (`golem.peut`), appliqué
+    # aux chemins. Et quand la commande tourne dans un sous-dossier déclaré,
+    # l'observation dit ce que ce dossier a vu être touché.
+    def _aire_de_jeu(dossier: Path) -> bool:
+        """Est-ce que ce dossier appartient au projet du golem ?"""
+        try:
+            dossier.relative_to(base)
+        except ValueError:
+            return False
+        return True
+
+    def _inventaire(dossier: Path) -> dict:
+        """Le contenu d'un dossier : chemin -> taille, borné à LIMITE_INVENTAIRE."""
+        etat: dict = {}
+        for fichier in sorted(dossier.rglob("*")):
+            if not fichier.is_file():
+                continue
+            try:
+                etat[str(fichier)] = fichier.stat().st_size
+            except OSError:
+                continue
+            if len(etat) >= LIMITE_INVENTAIRE:
+                break
+        return etat
+
+    def _trace_des_ecrits(dossier: Path, avant: dict) -> str:
+        """La phrase qui dit ce que son dossier de travail a été touché."""
+        apres = _inventaire(dossier)
+        ecrits = sorted(
+            _relatif(Path(fichier), [dossier])
+            for fichier in apres
+            if apres[fichier] != avant.get(fichier)
+        )
+        disparus = sorted(
+            _relatif(Path(fichier), racines)
+            for fichier in avant
+            if fichier not in apres
+        )
+        if not ecrits and not disparus:
+            return ""
+        morceaux = []
+        if ecrits:
+            morceaux.append("écrit : " + ", ".join(ecrits))
+        if disparus:
+            morceaux.append("disparu : " + ", ".join(disparus))
+        return "\n[dans le dossier de travail] " + " · ".join(morceaux)
+
+    # ── Vase 1, nefesh : lire ──────────────────────────────
     def lire(chemin: str) -> str:
         fichier = _resoudre(chemin)
         if not fichier.is_file():
@@ -161,13 +217,21 @@ def construire_vases(
 
     # ── Vase 4, chayah : exécuter ──────────────────────────────────
     def executer(commande: str, workdir: str = "") -> str:
-        """Exécute une commande dans le projet, comme `terminal` chez Hermès.
+        """Exécute une commande dans le projet, à la façon de la `terminal` d'Hermès Agent.
 
-        Le délai par défaut est celui du dépôt officiel (180 s) ; la sortie est
-        tronquée à LIMITE_OBSERVATION comme toute observation. Un délai dépassé
-        est une réponse, pas une exception : le modèle doit pouvoir la lire.
+        Le bac à sable, c'est la racine du golem : un `workdir` qui en sort rend
+        une phrase, jamais un silence. Et quand un dossier est déclaré,
+        l'observation dit ce qu'il a vu écrire, pour que le modèle sache ce
+        qu'il a touché. Le délai par défaut vient du dépôt officiel (180 s), et
+        un délai dépassé est rendu comme une réponse, jamais levé en exception.
         """
-        dossier = str((base / workdir).resolve()) if workdir else str(base)
+        cible = (base / workdir).resolve() if workdir else base
+        if not _aire_de_jeu(cible):
+            return (
+                f"hors du bac à sable : « {workdir} » n'est pas dans le projet ({base})"
+            )
+        avant = _inventaire(cible) if workdir else {}
+        dossier = str(cible)
         try:
             resultat = subprocess.run(
                 commande, shell=True, cwd=dossier,
@@ -181,14 +245,17 @@ def construire_vases(
         if resultat.stderr and resultat.stderr.strip():
             sortie = f"{sortie}\n{resultat.stderr.strip()}".strip()
         if not sortie:
-            return f"(aucune sortie) code {resultat.returncode}"
-        if len(sortie) > LIMITE_OBSERVATION:
-            sortie = sortie[:LIMITE_OBSERVATION] + "\n… (tronqué)"
+            sortie = f"(aucune sortie) code {resultat.returncode}".replace("{resultat.returncode}", str(resultat.returncode))
+        elif len(sortie) > LIMITE_OBSERVATION:
+            sortie = sortie[:LIMITE_OBSERVATION]
+            sortie += "\n… (troncé)"
+        if workdir:
+            sortie = sortie + _trace_des_ecrits(cible, avant)
         return sortie
 
-    # ── Vase 5, yechidah : déléguer ────────────────────────────────
+    # ── Vase 5, yechidah : déléguer ──────────────────────────────
     def deleguer(tache: str, contexte: str = "") -> str:
-        """Confie la tâche à un enfant du harnais, comme `delegate_task` chez Hermès.
+        """Confie la tâche à un enfant du harnais, comme `delegate_task`.
 
         L'enfant a ses deux premiers vases (lire, écrire), son propre état et
         son propre nombre de tours. C'est le vase yechidah : la lumière confiée

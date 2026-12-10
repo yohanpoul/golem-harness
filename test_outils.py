@@ -105,11 +105,49 @@ class TestCinqVases(unittest.TestCase):
         )
         self.assertIn("ici", resultat)
 
-    def test_executer_rend_le_timeout_comme_une_reponse(self):
+    def test_le_bac_a_sable_refuse_un_dossier_qui_en_sort(self):
+        # La racine du golem est la seule aire de jeu : un `..` rend une
+        # phrase, il ne s'exécute pas en silence.
+        vases = self.vases()
+        sortie = vases.appeler("executer", {"commande": "echo golem", "workdir": "../"})
+        self.assertIn("hors du bac à sable", sortie)
+        self.assertIn("n'est pas dans le projet", sortie)
+
+    def test_le_bac_a_sable_refuse_un_chem_in_absolu(self):
+        vases = self.vases()
+        sortie = vases.appeler("executer", {"commande": "echo golem", "workdir": "/tmp"})
+        self.assertIn("hors du bac à sable", sortie)
+
+    def test_la_trace_dit_ce_que_le_dossier_a_vu_ecrir(self):
+        # Une commande exécute dans un sous-dossier déclaré laisse sa trace
+        # dans l'observation : le modèle sait ce qu'il a touché.
+        (self.dossier / "sous").mkdir()
+        vases = self.vases()
+        premier = vases.appeler("executer", {"commande": "echo golem", "workdir": "sous"})
+        deuxieme = vases.appeler(
+            "executer", {"commande": "echo golem > note.txt", "workdir": "sous"}
+        )
+        self.assertIn("[dans le dossier de travail]", deuxieme)
+        self.assertIn("note.txt", deuxieme)
+
+    def test_sans_workdir_la_trace_ne_saffiche_pas(self):
+        # Sans `workdir` déclaré, aucune trace : elle suit le geste.
+        vases = self.vases()
+        vases.appeler("ecrire", {"chemin": "a.txt", "contenu": "ok"})
+        reponse = vases.appeler("executer", {"commande": "ls"})
+        self.assertNotIn("dans le dossier de travail", reponse)
+
+
+    def test_executer_rend_le_timeout_comme_un_reponse(self):
         resultat = self.vases(timeout=1).appeler(
             "executer", {"commande": "sleep 5"}
         )
         self.assertIn("timeout après 1 s", resultat)
+
+    def test_le_delai_et_les_tours_prennent_les_valeurs_du_depot_officiel(self):
+        self.assertEqual(DELAI_PAR_DEFAUT, 180)
+        self.assertEqual(TOURS_ENFANT_PAR_DEFAUT, 6)
+
 
     def test_deleguer_refuse_sans_modele_au_lieu_de_mentir(self):
         resultat = self.vases().appeler("deleguer", {"tache": "écris un fichier"})
