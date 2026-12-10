@@ -159,6 +159,7 @@ class ModeleAPI:
         protocole: str = "openai",
         agent: str = "",
         transport_stream: Optional[TransportStream] = None,
+        effort: str = "",
     ):
         self.base_url = base_url
         self.model = model
@@ -180,10 +181,18 @@ class ModeleAPI:
         # Google vérifie la licence d'abonnement par l'en-tête User-Agent : sans
         # « Antigravity » dedans, il répond 403 « no valid license ».
         self.agent = agent
+        self.effort = effort.strip()
 
     def _en_tetes(self) -> dict:
         tetes = {"Content-Type": "application/json"}
-        if self.api_key:
+        if self.protocole == "anthropic":
+            tetes["anthropic-version"] = "2023-06-01"
+            if self.api_key:
+                if self.api_key.startswith("sk-ant-oat"):
+                    tetes["Authorization"] = f"Bearer {self.api_key}"
+                else:
+                    tetes["x-api-key"] = self.api_key
+        elif self.api_key:
             tetes["Authorization"] = f"Bearer {self.api_key}"
         if self.agent:
             tetes["User-Agent"] = self.agent
@@ -198,9 +207,13 @@ class ModeleAPI:
             raise ModeleError("aucun modèle nommé : --modele-nom ou GOLEM_MODELE")
         if self.protocole == "code-assist":
             return self._prier_abonnement(messages, sur_delta=sur_delta)
+        if self.protocole == "anthropic":
+            return self._prier_anthropic(messages, sur_delta=sur_delta)
         corps: dict = {"model": self.model, "messages": messages}
         if self.max_tokens is not None:
             corps["max_tokens"] = self.max_tokens
+        if self.effort:
+            corps["reasoning_effort"] = self.effort
         url = self.base_url.rstrip("/") + "/chat/completions"
         if sur_delta is not None and self._transport_stream is not None:
             return self._prier_stream_openai(url, corps, sur_delta)
@@ -209,6 +222,69 @@ class ModeleAPI:
             return reponse["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ModeleError(f"réponse du modèle illisible : {exc}") from exc
+
+    def _prier_anthropic(
+        self,
+        messages: list[dict],
+        sur_delta: Optional[Callable[[str], None]] = None,
+    ) -> str:
+        """Protocole Anthropic Messages (`/v1/messages`) avec streaming SSE."""
+        systeme = "\n".join(
+            str(m.get("content", "")) for m in messages if m.get("role") == "system"
+        ).strip()
+        tours = [
+            {
+                "role": "assistant" if m.get("role") == "assistant" else "user",
+                "content": str(m.get("content", "")),
+            }
+            for m in messages
+            if m.get("role") != "system"
+        ]
+        corps: dict = {
+            "model": self.model,
+            "max_tokens": self.max_tokens or 4096,
+            "messages": tours,
+        }
+        if systeme:
+            corps["system"] = systeme
+        url = self.base_url.rstrip("/") + "/v1/messages"
+        if sur_delta is not None and self._transport_stream is not None:
+            corps_flux = dict(corps, stream=True)
+            morceaux: list[str] = []
+            for ligne in self._transport_stream(url, self._en_tetes(), corps_flux):
+                s = ligne.strip()
+                if not s.startswith("data:"):
+                    continue
+                charge = s[5:].strip()
+                if not charge or charge == "[DONE]":
+                    continue
+                try:
+                    paquet = json.loads(charge)
+                except json.JSONDecodeError:
+                    continue
+                if paquet.get("type") == "content_block_delta":
+                    delta = (paquet.get("delta") or {}).get("text") or ""
+                    if delta:
+                        morceaux.append(delta)
+                        try:
+                            sur_delta(delta)
+                        except Exception:
+                            pass
+            texte = "".join(morceaux).strip()
+            if not texte:
+                raise ModeleError("Anthropic n'a rendu aucun texte en streaming")
+            return texte
+        reponse = self._transport(url, self._en_tetes(), corps)
+        try:
+            blocs = reponse["content"]
+            texte = "".join(
+                b.get("text", "") for b in blocs if b.get("type") == "text"
+            ).strip()
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ModeleError(f"réponse Anthropic illisible : {exc}") from exc
+        if not texte:
+            raise ModeleError("Anthropic n'a rendu aucun texte")
+        return texte
 
     def _prier_stream_openai(
         self,
@@ -450,6 +526,15 @@ class ModeleCLI:
     def _est_agy(self) -> bool:
         return bool(self.commande) and Path(self.commande[0]).name == "agy"
 
+    def _effort_compatible_agy(self) -> str:
+        """Évite le conflit `agy` quand le nom du modèle porte déjà son effort."""
+        if not self.effort:
+            return ""
+        suffixes = ("-none", "-low", "-medium", "-high", "-xhigh", "-max")
+        if self.model.lower().endswith(suffixes):
+            return ""
+        return self.effort
+
     def _commande_persistante(self) -> list[str]:
         cmd = [
             *self.commande,
@@ -463,8 +548,9 @@ class ModeleCLI:
             "--print",
             "",
         ]
-        if self.effort:
-            cmd += ["--effort", self.effort]
+        eff = self._effort_compatible_agy()
+        if eff:
+            cmd += ["--effort", eff]
         return cmd
 
     def _assurer_processus(self) -> subprocess.Popen:

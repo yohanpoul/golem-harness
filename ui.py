@@ -36,8 +36,10 @@ from typing import Callable, Optional
 try:
     from textual.app import App, ComposeResult
     from textual.binding import Binding
-    from textual.containers import Horizontal
-    from textual.widgets import RichLog, Static, TextArea
+    from textual.containers import Horizontal, Vertical
+    from textual.screen import ModalScreen
+    from textual.widgets import Button, Input, OptionList, RichLog, Static, TextArea
+    from textual.widgets.option_list import Option
 
     TEXTUAL = True
 except ImportError:  # pas de Textual : le REPL sobre prend le relais
@@ -45,6 +47,7 @@ except ImportError:  # pas de Textual : le REPL sobre prend le relais
 
 from runtime import BoucleAgent, ModeleError
 import commandes as _cmd
+import config as _config
 import providers as _providers
 
 VERSION = "v1.0"
@@ -441,7 +444,584 @@ Screen.theme-clair #etat {
 Screen.theme-clair #raccourcis {
     color: #85859a;
 }
+
+/* ── Assistant interactif /modele et /setup ─────────────────── */
+
+SelecteurModele {
+    align: center middle;
+    background: rgba(10, 10, 14, 0.78);
+}
+
+#boite-modele {
+    width: 90;
+    max-width: 96%;
+    height: auto;
+    max-height: 88%;
+    background: #191920;
+    border: round #bb9af7;
+    padding: 1 2;
+}
+
+#titre-modele {
+    color: #e6e6ef;
+    margin-bottom: 1;
+}
+
+#sous-titre-modele {
+    color: #9090a3;
+    margin-bottom: 1;
+}
+
+#erreur-modele {
+    color: #f7768e;
+    display: none;
+    margin-bottom: 1;
+}
+
+#champ-cle, #champ-url, #filtre-modele {
+    margin-bottom: 1;
+    background: #121215;
+    color: #e6e6ef;
+    border: round #2d2d3a;
+}
+
+#champ-cle:focus, #champ-url:focus, #filtre-modele:focus {
+    border: round #bb9af7;
+}
+
+#liste-fournisseurs, #liste-modeles, #liste-effort {
+    height: auto;
+    max-height: 17;
+    background: #121215;
+    border: round #2d2d3a;
+    margin-bottom: 1;
+}
+
+#liste-fournisseurs:focus, #liste-modeles:focus, #liste-effort:focus {
+    border: round #bb9af7;
+}
+
+#liste-fournisseurs > .option-list--option-highlighted,
+#liste-modeles > .option-list--option-highlighted,
+#liste-effort > .option-list--option-highlighted {
+    background: #271f38;
+    color: #ffffff;
+    text-style: bold;
+}
+
+#barre-actions-modele {
+    height: auto;
+    align-horizontal: right;
+    margin-top: 1;
+}
+
+#barre-actions-modele Button {
+    margin-left: 1;
+}
+
+#btn-suivant {
+    background: #6d28d9;
+    color: #ffffff;
+    border: none;
+}
+
+#btn-suivant:hover, #btn-suivant:focus {
+    background: #7c3aed;
+}
+
+#btn-retour, #btn-annuler {
+    background: #272733;
+    color: #e6e6ef;
+    border: none;
+}
+
+#etape-identifiants, #etape-modeles, #etape-effort {
+    display: none;
+    height: auto;
+}
+
+#etape-fournisseurs {
+    height: auto;
+}
+
+#etiquette-cle, #etiquette-url {
+    color: #9090a3;
+    margin-bottom: 0;
+}
+
+SelecteurModele.theme-clair {
+    background: rgba(240, 240, 246, 0.80);
+}
+
+SelecteurModele.theme-clair #boite-modele {
+    background: #ffffff;
+    border: round #6d28d9;
+}
+
+SelecteurModele.theme-clair #titre-modele {
+    color: #181820;
+}
+
+SelecteurModele.theme-clair #sous-titre-modele,
+SelecteurModele.theme-clair #etiquette-cle,
+SelecteurModele.theme-clair #etiquette-url {
+    color: #5c5c70;
+}
+
+SelecteurModele.theme-clair #champ-cle,
+SelecteurModele.theme-clair #champ-url,
+SelecteurModele.theme-clair #filtre-modele,
+SelecteurModele.theme-clair #liste-fournisseurs,
+SelecteurModele.theme-clair #liste-modeles,
+SelecteurModele.theme-clair #liste-effort {
+    background: #f7f7fa;
+    color: #181820;
+    border: round #d6d6e4;
+}
 """
+
+
+_EFFORTS_MENU: tuple[tuple[str, str], ...] = (
+    ("", "Par défaut du modèle (recommandé)"),
+    ("none", "none : réponse directe, la plus rapide"),
+    ("low", "low : raisonnement léger et rapide"),
+    ("medium", "medium : équilibre vitesse et profondeur"),
+    ("high", "high : raisonnement approfondi"),
+    ("xhigh", "xhigh : raisonnement très approfondi"),
+    ("max", "max : raisonnement maximal"),
+)
+
+
+if TEXTUAL:
+    class SelecteurModele(ModalScreen[Optional[dict]]):
+        """Assistant interactif de configuration (/modele, /config, /setup).
+
+        Inspiré de l'assistant Hermès Agent en 4 étapes navigables au clavier :
+        1. Fournisseur (abonnements OAuth/CLI, clés API, serveurs locaux) ;
+        2. Clé API et/ou adresse URL (enregistrée dans `data/.env` en 0600) ;
+        3. Choix du modèle (liste filtrable + saisie libre) ;
+        4. Effort de raisonnement et sauvegarde par défaut dans `data/config.json`.
+        """
+
+        BINDINGS = [
+            Binding("escape", "annuler", "Annuler", priority=True),
+        ]
+
+        def __init__(
+            self,
+            *,
+            fournisseur_courant: str = "",
+            modele_courant: str = "",
+            effort_courant: str = "",
+            base_url_courante: str = "",
+            clair: bool = False,
+            charger_live: bool = True,
+        ) -> None:
+            super().__init__()
+            self._fournisseur_courant = fournisseur_courant
+            self._modele_courant = modele_courant
+            self._effort_courant = effort_courant
+            self._base_url_courante = base_url_courante
+            self._clair = clair
+            self._charger_live = charger_live
+
+            self._etape = 1
+            self._fournisseur_choisi: Optional[_providers.Fournisseur] = None
+            self._cle_saisie = ""
+            self._url_saisie = ""
+            self._modele_choisi = ""
+            self._tous_modeles: list[str] = []
+
+        def _palette(self) -> dict[str, str]:
+            return PALETTES["clair" if self._clair else "sombre"]
+
+        def compose(self) -> ComposeResult:
+            with Vertical(id="boite-modele"):
+                yield Static("", id="titre-modele", markup=True)
+                yield Static("", id="sous-titre-modele", markup=True)
+                yield Static("", id="erreur-modele", markup=True)
+
+                with Vertical(id="etape-fournisseurs"):
+                    yield OptionList(id="liste-fournisseurs")
+
+                with Vertical(id="etape-identifiants"):
+                    yield Static("", id="etiquette-cle", markup=True)
+                    yield Input(
+                        placeholder="Colle ta clé API (laisse vide pour garder l'existante)",
+                        password=True,
+                        id="champ-cle",
+                    )
+                    yield Static("Adresse URL du serveur compatible OpenAI :", id="etiquette-url")
+                    yield Input(
+                        placeholder="http://127.0.0.1:11434/v1",
+                        id="champ-url",
+                    )
+
+                with Vertical(id="etape-modeles"):
+                    yield Input(
+                        placeholder="Filtrer la liste ou taper un nom de modèle exact…",
+                        id="filtre-modele",
+                    )
+                    yield OptionList(id="liste-modeles")
+
+                with Vertical(id="etape-effort"):
+                    yield OptionList(id="liste-effort")
+
+                with Horizontal(id="barre-actions-modele"):
+                    yield Button("← Retour", id="btn-retour", variant="default")
+                    yield Button("Continuer →", id="btn-suivant", variant="primary")
+                    yield Button("Annuler", id="btn-annuler", variant="default")
+
+        def on_mount(self) -> None:
+            if self._clair:
+                self.add_class("theme-clair")
+            self._remplir_fournisseurs()
+            self._afficher_etape(1)
+
+        def action_annuler(self) -> None:
+            self.dismiss(None)
+
+        def _afficher_erreur(self, texte: str) -> None:
+            err = self.query_one("#erreur-modele", Static)
+            if texte:
+                err.update(f"[b]✗[/b] {texte}")
+                err.styles.display = "block"
+            else:
+                err.update("")
+                err.styles.display = "none"
+
+        def _remplir_fournisseurs(self) -> None:
+            from rich.markup import escape
+
+            p = self._palette()
+            ol = self.query_one("#liste-fournisseurs", OptionList)
+            ol.clear_options()
+            index_actif = 0
+            for idx, f in enumerate(_providers.REGISTRE.values()):
+                pret, detail = _providers.est_pret(f)
+                pastille = f"[{p['ok']}]●[/]" if pret else f"[{p['dim']}]○[/]"
+                cat_couleur = (
+                    p["golem"] if f.categorie == "Abonnement"
+                    else p["user"] if f.categorie == "Clé API"
+                    else p["sec"]
+                )
+                actif = f"  [{p['ok']}][b]← actif[/b][/]" if f.id == self._fournisseur_courant else ""
+                libelle = (
+                    f"{pastille} [{cat_couleur}]\\[{escape(f.categorie)}][/] "
+                    f"[b]{escape(f.etiquette)}[/b] "
+                    f"[{p['muted']}]· {escape(detail)}[/]{actif}"
+                )
+                ol.add_option(Option(libelle, id=f.id))
+                if f.id == self._fournisseur_courant:
+                    index_actif = idx
+            ol.highlighted = index_actif
+
+        def _remplir_modeles(self, filtre: str = "") -> None:
+            from rich.markup import escape
+
+            p = self._palette()
+            ol = self.query_one("#liste-modeles", OptionList)
+            ol.clear_options()
+            terme = filtre.strip().lower()
+            visibles = [m for m in self._tous_modeles if not terme or terme in m.lower()]
+            index_actif = 0
+            for idx, nom in enumerate(visibles):
+                est_courant = (
+                    self._fournisseur_choisi is not None
+                    and self._fournisseur_choisi.id == self._fournisseur_courant
+                    and nom == self._modele_courant
+                )
+                marque = f"  [{p['ok']}][b]← actif[/b][/]" if est_courant else ""
+                ol.add_option(Option(f"[b]{escape(nom)}[/b]{marque}", id=nom))
+                if est_courant:
+                    index_actif = idx
+            brut = filtre.strip()
+            if brut and brut not in visibles:
+                ol.add_option(
+                    Option(
+                        f"[{p['user']}]❯ Utiliser le nom saisi :[/] [b]{escape(brut)}[/b]",
+                        id=brut,
+                    )
+                )
+            if ol.option_count > 0:
+                ol.highlighted = min(index_actif, ol.option_count - 1)
+
+        def _remplir_efforts(self) -> None:
+            p = self._palette()
+            ol = self.query_one("#liste-effort", OptionList)
+            ol.clear_options()
+            index_actif = 0
+            for idx, (val, texte) in enumerate(_EFFORTS_MENU):
+                marque = f"  [{p['ok']}][b]← actif[/b][/]" if val == self._effort_courant else ""
+                ol.add_option(Option(f"{texte}{marque}", id=val or "__defaut__"))
+                if val == self._effort_courant:
+                    index_actif = idx
+            ol.highlighted = index_actif
+
+        def _afficher_etape(self, numero: int) -> None:
+            p = self._palette()
+            self._etape = numero
+            self._afficher_erreur("")
+
+            for idx, cid in enumerate(
+                ("#etape-fournisseurs", "#etape-identifiants", "#etape-modeles", "#etape-effort"),
+                start=1,
+            ):
+                self.query_one(cid, Vertical).styles.display = "block" if idx == numero else "none"
+
+            btn_retour = self.query_one("#btn-retour", Button)
+            btn_suivant = self.query_one("#btn-suivant", Button)
+            btn_retour.styles.display = "none" if numero == 1 else "block"
+            btn_suivant.label = "Appliquer ✓" if numero == 4 else "Continuer →"
+
+            titre = self.query_one("#titre-modele", Static)
+            sous = self.query_one("#sous-titre-modele", Static)
+
+            if numero == 1:
+                titre.update(f"[{p['golem']}][b]● Configuration du modèle[/b][/] [{p['dim']}](étape 1/4)[/]")
+                sous.update(
+                    "Choisis un abonnement, une clé API ou un serveur local "
+                    "(↑/↓ puis Entrée, Échap pour annuler)."
+                )
+                self.query_one("#liste-fournisseurs", OptionList).focus()
+            elif numero == 2 and self._fournisseur_choisi is not None:
+                f = self._fournisseur_choisi
+                titre.update(f"[{p['golem']}][b]● {f.etiquette}[/b][/] [{p['dim']}](étape 2/4)[/]")
+                sous.update(f.note or "Renseigne tes identifiants (enregistrés localement dans data/.env).")
+                deja_cle = bool(_providers.cle(f) or _providers.jeton(f))
+                etiquette_cle = self.query_one("#etiquette-cle", Static)
+                champ_cle = self.query_one("#champ-cle", Input)
+                etiquette_url = self.query_one("#etiquette-url", Static)
+                champ_url = self.query_one("#champ-url", Input)
+
+                if f.envs:
+                    nom_env = f.envs[0]
+                    if deja_cle:
+                        etiquette_cle.update(
+                            f"[{p['ok']}]● Clé {nom_env} déjà présente[/] "
+                            f"[{p['muted']}](laisse vide pour la garder ou colle une nouvelle clé)[/]"
+                        )
+                    elif f.cle_optionnelle:
+                        etiquette_cle.update(
+                            f"Clé {nom_env} [{p['muted']}](optionnelle pour ce serveur)[/]"
+                        )
+                    else:
+                        etiquette_cle.update(
+                            f"[{p['user']}]Clé {nom_env} requise[/] "
+                            f"[{p['muted']}](sauvegardée en local dans data/.env, droits 0600)[/]"
+                        )
+                    etiquette_cle.styles.display = "block"
+                    champ_cle.styles.display = "block"
+                    champ_cle.value = self._cle_saisie
+                else:
+                    etiquette_cle.styles.display = "none"
+                    champ_cle.styles.display = "none"
+
+                if f.url_modifiable:
+                    etiquette_url.styles.display = "block"
+                    champ_url.styles.display = "block"
+                    url_def = (
+                        self._url_saisie
+                        or (self._base_url_courante if f.id == self._fournisseur_courant else "")
+                        or f.base_url
+                    )
+                    champ_url.value = url_def
+                else:
+                    etiquette_url.styles.display = "none"
+                    champ_url.styles.display = "none"
+
+                if f.envs:
+                    champ_cle.focus()
+                elif f.url_modifiable:
+                    champ_url.focus()
+            elif numero == 3 and self._fournisseur_choisi is not None:
+                f = self._fournisseur_choisi
+                titre.update(f"[{p['golem']}][b]● Choisir le modèle[/b][/] [{p['dim']}](étape 3/4 · {f.id})[/]")
+                sous.update("Filtre, sélectionne dans la liste ou saisis un nom de modèle exact.")
+                filtre = self.query_one("#filtre-modele", Input)
+                filtre.value = ""
+                self._remplir_modeles("")
+                self.query_one("#liste-modeles", OptionList).focus()
+            elif numero == 4 and self._fournisseur_choisi is not None:
+                f = self._fournisseur_choisi
+                titre.update(f"[{p['golem']}][b]● Effort de raisonnement[/b][/] [{p['dim']}](étape 4/4)[/]")
+                sous.update(
+                    f"Fournisseur : [b]{f.id}[/b] · Modèle : [b]{self._modele_choisi}[/b] · "
+                    "sera enregistré par défaut."
+                )
+                self._remplir_efforts()
+                self.query_one("#liste-effort", OptionList).focus()
+
+        def _besoin_etape_identifiants(self, f: _providers.Fournisseur) -> bool:
+            return bool(f.envs or f.url_modifiable)
+
+        def _valider_etape_1(self, fournisseur_id: Optional[str] = None) -> None:
+            ol = self.query_one("#liste-fournisseurs", OptionList)
+            if fournisseur_id is None:
+                if ol.highlighted is None or ol.option_count == 0:
+                    return
+                fournisseur_id = ol.get_option_at_index(ol.highlighted).id
+            if not fournisseur_id or fournisseur_id not in _providers.REGISTRE:
+                return
+            f = _providers.resoudre(fournisseur_id)
+            self._fournisseur_choisi = f
+            self._cle_saisie = ""
+            self._url_saisie = ""
+
+            if f.id == "simule":
+                self.dismiss({
+                    "fournisseur": "simule",
+                    "modele": "simulé",
+                    "effort": "",
+                    "base_url": "",
+                    "cle_api": "",
+                })
+                return
+
+            if self._besoin_etape_identifiants(f):
+                self._afficher_etape(2)
+            else:
+                self._ouvrir_etape_modeles()
+
+        def _valider_etape_2(self) -> None:
+            f = self._fournisseur_choisi
+            if f is None:
+                return
+            cle_val = self.query_one("#champ-cle", Input).value.strip() if f.envs else ""
+            url_val = self.query_one("#champ-url", Input).value.strip() if f.url_modifiable else ""
+            secret_dispo = bool(cle_val or _providers.cle(f) or _providers.jeton(f))
+            if not secret_dispo and not f.cle_optionnelle:
+                nom_env = f.envs[0] if f.envs else "API"
+                self._afficher_erreur(f"Merci de coller ta clé {nom_env} pour continuer.")
+                return
+            if f.url_modifiable and not (url_val or f.base_url):
+                self._afficher_erreur("Merci de renseigner l'adresse URL du serveur.")
+                return
+            self._cle_saisie = cle_val
+            self._url_saisie = url_val or f.base_url
+            self._ouvrir_etape_modeles()
+
+        def _ouvrir_etape_modeles(self) -> None:
+            f = self._fournisseur_choisi
+            if f is None:
+                return
+            self._tous_modeles = list(f.modeles_defaut)
+            if f.id == self._fournisseur_courant and self._modele_courant and self._modele_courant not in self._tous_modeles:
+                self._tous_modeles.insert(0, self._modele_courant)
+            self._afficher_etape(3)
+            if self._charger_live and not self.app.is_headless:
+                self.run_worker(
+                    functools.partial(self._charger_modeles_distants, f, self._cle_saisie, self._url_saisie),
+                    thread=True,
+                )
+
+        def _charger_modeles_distants(
+            self,
+            f: _providers.Fournisseur,
+            cle_api: str,
+            base_url: str,
+        ) -> None:
+            trouves = _providers.lister_modeles_disponibles(f, cle_api=cle_api, base_url=base_url)
+            if not trouves:
+                return
+            try:
+                self.app.call_from_thread(self._fusionner_modeles_distants, f.id, trouves)
+            except Exception:
+                pass
+
+        def _fusionner_modeles_distants(self, fournisseur_id: str, trouves: list[str]) -> None:
+            if (
+                self._fournisseur_choisi is None
+                or self._fournisseur_choisi.id != fournisseur_id
+                or self._etape != 3
+            ):
+                return
+            nouveaux = list(trouves)
+            for m in self._tous_modeles:
+                if m not in nouveaux:
+                    nouveaux.append(m)
+            if nouveaux != self._tous_modeles:
+                self._tous_modeles = nouveaux
+                filtre = self.query_one("#filtre-modele", Input).value
+                self._remplir_modeles(filtre)
+
+        def _valider_etape_3(self, modele_id: Optional[str] = None) -> None:
+            if modele_id is None:
+                ol = self.query_one("#liste-modeles", OptionList)
+                saisie = self.query_one("#filtre-modele", Input).value.strip()
+                if ol.option_count > 0 and ol.highlighted is not None:
+                    modele_id = ol.get_option_at_index(ol.highlighted).id
+                elif saisie:
+                    modele_id = saisie
+            if not modele_id or not modele_id.strip():
+                self._afficher_erreur("Choisis un modèle ou tape son nom exact.")
+                return
+            self._modele_choisi = modele_id.strip()
+            self._afficher_etape(4)
+
+        def _valider_etape_4(self, effort_id: Optional[str] = None) -> None:
+            if effort_id is None:
+                ol = self.query_one("#liste-effort", OptionList)
+                if ol.highlighted is not None and ol.option_count > 0:
+                    effort_id = ol.get_option_at_index(ol.highlighted).id
+                else:
+                    effort_id = "__defaut__"
+            effort = "" if effort_id in {None, "__defaut__"} else str(effort_id)
+            f = self._fournisseur_choisi
+            if f is None:
+                self.dismiss(None)
+                return
+            self.dismiss({
+                "fournisseur": f.id,
+                "modele": self._modele_choisi,
+                "effort": effort,
+                "base_url": self._url_saisie if f.url_modifiable else "",
+                "cle_api": self._cle_saisie,
+            })
+
+        def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+            oid = event.option.id
+            if event.option_list.id == "liste-fournisseurs":
+                self._valider_etape_1(oid)
+            elif event.option_list.id == "liste-modeles":
+                self._valider_etape_3(oid)
+            elif event.option_list.id == "liste-effort":
+                self._valider_etape_4(oid)
+
+        def on_input_changed(self, event: Input.Changed) -> None:
+            if event.input.id == "filtre-modele" and self._etape == 3:
+                self._remplir_modeles(event.value)
+
+        def on_input_submitted(self, event: Input.Submitted) -> None:
+            if event.input.id in {"champ-cle", "champ-url"} and self._etape == 2:
+                self._valider_etape_2()
+            elif event.input.id == "filtre-modele" and self._etape == 3:
+                self._valider_etape_3()
+
+        def on_button_pressed(self, event: Button.Pressed) -> None:
+            bid = event.button.id
+            if bid == "btn-annuler":
+                self.dismiss(None)
+            elif bid == "btn-retour":
+                if self._etape == 4:
+                    self._afficher_etape(3)
+                elif self._etape == 3:
+                    if self._fournisseur_choisi and self._besoin_etape_identifiants(self._fournisseur_choisi):
+                        self._afficher_etape(2)
+                    else:
+                        self._afficher_etape(1)
+                elif self._etape == 2:
+                    self._afficher_etape(1)
+            elif bid == "btn-suivant":
+                if self._etape == 1:
+                    self._valider_etape_1()
+                elif self._etape == 2:
+                    self._valider_etape_2()
+                elif self._etape == 3:
+                    self._valider_etape_3()
+                elif self._etape == 4:
+                    self._valider_etape_4()
+
 
 
 def discuter_tui(
@@ -451,6 +1031,8 @@ def discuter_tui(
     modele_nom: str = "",
     sur_update: Optional[Callable[[], tuple[bool, str]]] = None,
     fournisseur_id: str = "",
+    effort: str = "",
+    base_url: str = "",
 ) -> int:
     """Ouvrir la conversation en écran plein cadre (Textual)."""
     if not TEXTUAL:
@@ -462,6 +1044,8 @@ def discuter_tui(
         modele_nom,
         sur_update=sur_update,
         fournisseur_id=fournisseur_id,
+        effort=effort,
+        base_url=base_url,
     )
     boucle._journal = app._journal
     boucle._sur_delta = app._sur_delta
@@ -496,6 +1080,8 @@ class GolemConversation(App):
         modele_nom: str,
         sur_update: Optional[Callable[[], tuple[bool, str]]] = None,
         fournisseur_id: str = "",
+        effort: str = "",
+        base_url: str = "",
     ) -> None:
         super().__init__()
         self.boucle = boucle
@@ -503,6 +1089,8 @@ class GolemConversation(App):
         self.chemin_etat = chemin_etat
         self.modele_nom = modele_nom or "modèle simulé"
         self.fournisseur_id = fournisseur_id or ""
+        self.effort = effort or ""
+        self.base_url = base_url or ""
         self._sur_update = sur_update
         self._relancer_apres_sortie = False
         self._occupe = False
@@ -653,6 +1241,12 @@ class GolemConversation(App):
 
     # ── La conversation ─────────────────────────────────────────
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """Désactive Entrée du salon quand une fenêtre modale (/modele) est ouverte."""
+        if action in {"envoyer", "saut_de_ligne"} and len(self.screen_stack) > 1:
+            return False
+        return True
+
     def action_envoyer(self) -> None:
         if self._occupe:
             return
@@ -742,11 +1336,14 @@ class GolemConversation(App):
             nb_mem = self._compter_memoires()
             fournisseur = self.fournisseur_id or "auto"
             branche = self._branche or "hors dépôt Git"
+            effort_txt = self.effort or "défaut"
+            url_ligne = f"- **Adresse URL :** `{self.base_url}`\n" if self.base_url else ""
             self._ajouter_entree({
                 "type": "info",
                 "texte": (
                     f"**État de Golem ({VERSION})**\n"
-                    f"- **Modèle :** `{self.modele_nom}` (fournisseur : `{fournisseur}`)\n"
+                    f"- **Modèle :** `{self.modele_nom}` (fournisseur : `{fournisseur}` · effort : `{effort_txt}`)\n"
+                    f"{url_ligne}"
                     f"- **Dossier :** `{self._dossier}` (branche : `{branche}`)\n"
                     f"- **Contexte :** {pct}% utilisé\n"
                     f"- **Outils actifs :** {nb_outils} · **Souvenirs en mémoire :** {nb_mem}\n"
@@ -868,48 +1465,43 @@ class GolemConversation(App):
             )
             self._ajouter_entree({"type": "note", "texte": f"conversation exportée dans {chemin}"})
             return
-        if nom == "modele":
+        if nom in {"config", "setup"} or (nom == "modele" and not args):
+            self._ouvrir_selecteur_modele()
+            return
+        if nom == "effort":
             if not args:
-                fournisseurs = ", ".join(f"`{n}`" for n in _providers.noms())
-                modeles_agy = _cmd.lister_modeles_agy()
-                exemples = (
-                    ", ".join(f"`{m}`" for m in modeles_agy[:8])
-                    if modeles_agy
-                    else "`gemini-4-neon-high`, `gemini-4-neon-low`, `google-ai-studio:gemini-2.5-flash`, `openrouter:openai/gpt-4o`"
-                )
+                eff = self.effort or "défaut"
                 self._ajouter_entree({
                     "type": "info",
                     "texte": (
-                        f"**Modèle actif :** `{self.modele_nom}` "
-                        f"(fournisseur : `{self.fournisseur_id or 'auto'}`)\n\n"
-                        f"- **Fournisseurs :** {fournisseurs}\n"
-                        f"- **Exemples :** {exemples}\n"
-                        f"- **Usage :** `/modele gemini-4-neon-low` ou `/modele openrouter:openai/gpt-4o`"
+                        f"**Effort actif :** `{eff}`\n"
+                        "- **Valeurs :** `defaut`, `none`, `low`, `medium`, `high`, `xhigh`, `max`\n"
+                        "- **Usage :** `/effort low` ou `/effort high`"
                     ),
                 })
                 return
-            try:
-                nouveau_modele, nom_m, fourn_id = _cmd.construire_nouveau_modele(
-                    args, self.fournisseur_id
-                )
-            except ModeleError as exc:
-                self._ajouter_entree({"type": "erreur", "texte": str(exc)})
+            nouvel_effort = _cmd.normaliser_effort(args)
+            if nouvel_effort is None:
+                self._ajouter_entree({
+                    "type": "erreur",
+                    "texte": f"effort inconnu : {args}. Choisis parmi : defaut, none, low, medium, high, xhigh, max",
+                })
                 return
-            ancien = self.boucle.modele
-            if hasattr(ancien, "fermer"):
-                try:
-                    ancien.fermer()
-                except Exception:
-                    pass
-            self.boucle.modele = nouveau_modele
-            self.modele_nom = nom_m
-            self.fournisseur_id = fourn_id
-            if not self.is_headless and hasattr(nouveau_modele, "prechauffer"):
-                self.run_worker(nouveau_modele.prechauffer, thread=True)
-            self._maj_chrome()
-            self._ajouter_entree({
-                "type": "note",
-                "texte": f"modèle basculé sur {nom_m} ({fourn_id})",
+            self._appliquer_selection_modele({
+                "fournisseur": self.fournisseur_id or "antigravity-cli",
+                "modele": self.modele_nom,
+                "effort": nouvel_effort,
+                "base_url": self.base_url,
+                "cle_api": "",
+            })
+            return
+        if nom == "modele":
+            self._appliquer_selection_modele({
+                "spec": args,
+                "fournisseur": self.fournisseur_id,
+                "effort": self.effort,
+                "base_url": self.base_url,
+                "cle_api": "",
             })
             return
 
@@ -924,6 +1516,95 @@ class GolemConversation(App):
             "type": "erreur",
             "texte": f"commande inconnue : /{nom}.{conseil}",
         })
+
+    def _ouvrir_selecteur_modele(self) -> None:
+        """Ouvre la fenêtre interactive de sélection fournisseur / clé / modèle / effort."""
+        _config.charger_env(self.chemin_etat.parent)
+        self.push_screen(
+            SelecteurModele(
+                fournisseur_courant=self.fournisseur_id,
+                modele_courant=self.modele_nom,
+                effort_courant=self.effort,
+                base_url_courante=self.base_url,
+                clair=self._clair,
+            ),
+            self._appliquer_selection_modele,
+        )
+
+    def _appliquer_selection_modele(self, resultat: Optional[dict]) -> None:
+        """Applique à chaud et sauvegarde dans `data/config.json` + `data/.env`."""
+        if not resultat:
+            self.query_one("#saisie", TextArea).focus()
+            return
+
+        dossier_data = self.chemin_etat.parent
+        cle_api = str(resultat.get("cle_api", "") or "").strip()
+        effort = str(resultat.get("effort", "") or "").strip()
+        base_url = str(resultat.get("base_url", "") or "").strip()
+
+        if "spec" in resultat:
+            spec = str(resultat["spec"]).strip()
+            fourn_initial = str(resultat.get("fournisseur", "") or "")
+        else:
+            fourn_id_sel = str(resultat.get("fournisseur", "") or "").strip()
+            mod_sel = str(resultat.get("modele", "") or "").strip()
+            spec = f"{fourn_id_sel}:{mod_sel}" if fourn_id_sel else mod_sel
+            fourn_initial = fourn_id_sel
+            if cle_api and fourn_id_sel in _providers.REGISTRE:
+                f = _providers.resoudre(fourn_id_sel)
+                if f.envs:
+                    _config.enregistrer_secret_env(dossier_data, f.envs[0], cle_api)
+
+        try:
+            nouveau_modele, nom_m, fourn_id = _cmd.construire_nouveau_modele(
+                spec,
+                fourn_initial,
+                effort=effort,
+                base_url=base_url,
+                cle_api=cle_api,
+                dossier_data=dossier_data,
+            )
+        except ModeleError as exc:
+            self._ajouter_entree({"type": "erreur", "texte": str(exc)})
+            self.query_one("#saisie", TextArea).focus()
+            return
+
+        ancien = self.boucle.modele
+        if hasattr(ancien, "fermer"):
+            try:
+                ancien.fermer()
+            except Exception:
+                pass
+
+        self.boucle.modele = nouveau_modele
+        self.modele_nom = nom_m
+        self.fournisseur_id = fourn_id
+        self.effort = effort
+        self.base_url = base_url
+
+        _config.enregistrer_config(
+            dossier_data,
+            fournisseur=fourn_id,
+            modele=nom_m,
+            effort=effort,
+            base_url=base_url,
+        )
+
+        if not self.is_headless and hasattr(nouveau_modele, "prechauffer"):
+            self.run_worker(nouveau_modele.prechauffer, thread=True)
+
+        self._maj_chrome()
+        details = [f"{nom_m} ({fourn_id})"]
+        if effort:
+            details.append(f"effort {effort}")
+        if cle_api:
+            details.append("clé enregistrée dans data/.env")
+        details.append("sauvegardé par défaut")
+        self._ajouter_entree({
+            "type": "note",
+            "texte": " · ".join(details),
+        })
+        self.query_one("#saisie", TextArea).focus()
 
     def _lancer_mise_a_jour(self) -> None:
         """Exécute la mise à jour depuis la conversation sans appeler le modèle IA."""
@@ -1128,9 +1809,10 @@ class GolemConversation(App):
 
     def _texte_pied(self) -> str:
         p = self._palette()
+        eff = f" ({self.effort})" if self.effort else ""
         return (
             f"[{p['badge_fg']} on {p['badge_bg']}] AGENT [/] "
-            f"[{p['muted']}]· {self.modele_nom} · {self._statut_courant} ·[/] "
+            f"[{p['muted']}]· {self.modele_nom}{eff} · {self._statut_courant} ·[/] "
             f"[{p['user']}]❯ toi[/] [{p['dim']}]·[/] [{p['golem']}]● golem[/]"
         )
 

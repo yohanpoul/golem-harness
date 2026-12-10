@@ -675,6 +675,84 @@ class TestStreamingHTTP(unittest.TestCase):
         self.assertEqual(rapport.reponse, "Rapide")
         self.assertEqual(deltas, ["FIN: Rapide"])
 
+    def test_protocole_anthropic_cle_api_et_oauth_et_streaming(self):
+        captures = []
+
+        def faux_transport(url, en_tetes, corps):
+            captures.append((url, dict(en_tetes), dict(corps)))
+            return {"content": [{"type": "text", "text": "FIN: Salut depuis Claude"}]}
+
+        m_api = ModeleAPI(
+            base_url="https://api.anthropic.com",
+            model="claude-sonnet-4-20250514",
+            api_key="sk-ant-api03-test",
+            protocole="anthropic",
+            transport=faux_transport,
+        )
+        rep = m_api.prier([
+            {"role": "system", "content": "Tu es Golem."},
+            {"role": "user", "content": "Bonjour"},
+        ])
+        self.assertEqual(rep, "FIN: Salut depuis Claude")
+        url, tetes, corps = captures[-1]
+        self.assertTrue(url.endswith("/v1/messages"))
+        self.assertEqual(tetes["x-api-key"], "sk-ant-api03-test")
+        self.assertEqual(corps["system"], "Tu es Golem.")
+
+        m_oauth = ModeleAPI(
+            base_url="https://api.anthropic.com",
+            model="claude-sonnet-4-20250514",
+            api_key="sk-ant-oat01-jeton",
+            protocole="anthropic",
+            transport=faux_transport,
+        )
+        m_oauth.prier([{"role": "user", "content": "Test"}])
+        _, tetes_oa, _ = captures[-1]
+        self.assertEqual(tetes_oa["Authorization"], "Bearer sk-ant-oat01-jeton")
+        self.assertNotIn("x-api-key", tetes_oa)
+
+        def faux_stream_ant(url, en_tetes, corps):
+            self.assertTrue(corps.get("stream"))
+            yield 'data: {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "FIN: Bon"}}\n'
+            yield 'data: {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "jour"}}\n'
+            yield 'data: {"type": "message_stop"}\n'
+
+        deltas = []
+        m_stream = ModeleAPI(
+            base_url="https://api.anthropic.com",
+            model="claude-sonnet-4-20250514",
+            api_key="sk-ant-api03-test",
+            protocole="anthropic",
+            transport_stream=faux_stream_ant,
+        )
+        rep_s = m_stream.prier([{"role": "user", "content": "Hi"}], sur_delta=deltas.append)
+        self.assertEqual(rep_s, "FIN: Bonjour")
+        self.assertEqual(deltas, ["FIN: Bon", "jour"])
+
+    def test_effort_openai_et_evitement_conflit_agy(self):
+        from runtime import ModeleCLI
+
+        corps_vu = {}
+
+        def faux_transport(url, en_tetes, corps):
+            corps_vu.update(corps)
+            return {"choices": [{"message": {"content": "FIN: ok"}}]}
+
+        m = ModeleAPI(
+            base_url="https://api.openai.com/v1",
+            model="o3",
+            api_key="sk-test",
+            effort="medium",
+            transport=faux_transport,
+        )
+        m.prier([{"role": "user", "content": "test"}])
+        self.assertEqual(corps_vu.get("reasoning_effort"), "medium")
+
+        cli_conflit = ModeleCLI(commande=["agy"], model="gemini-4-neon-high", effort="low")
+        self.assertEqual(cli_conflit._effort_compatible_agy(), "")
+        cli_ok = ModeleCLI(commande=["agy"], model="gemini-4-neon", effort="low")
+        self.assertEqual(cli_ok._effort_compatible_agy(), "low")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

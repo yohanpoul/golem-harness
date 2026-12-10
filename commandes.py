@@ -21,8 +21,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+import config as _config
 import providers
 from runtime import ModeleAPI, ModeleCLI, ModeleError, ModeleSimule
+
+EFFORTS_VALIDES: tuple[str, ...] = ("", "none", "low", "medium", "high", "xhigh", "max")
 
 
 @dataclass(frozen=True)
@@ -47,7 +50,9 @@ REGISTRE_COMMANDES: tuple[CommandeDef, ...] = (
     CommandeDef("copy", "Session", "Copier la dernière réponse dans le presse-papiers", ("copier",)),
     CommandeDef("compress", "Session", "Compacter le contexte pour libérer de la place", ("compacter",)),
     # Modèle et affichage
-    CommandeDef("modele", "Configuration", "Voir ou changer de modèle / fournisseur à chaud", ("model",), "[fournisseur:]<nom>"),
+    CommandeDef("modele", "Configuration", "Configurer fournisseur, clé API, modèle et effort (menu interactif)", ("model",), "[fournisseur:]<nom>"),
+    CommandeDef("config", "Configuration", "Ouvrir l'assistant de configuration du modèle et des clés API", ("setup",)),
+    CommandeDef("effort", "Configuration", "Changer le niveau d'effort de raisonnement", (), "[defaut|none|low|medium|high|xhigh|max]"),
     CommandeDef("theme", "Configuration", "Basculer ou choisir le thème (sombre / clair)", ("skin",), "[sombre|clair]"),
     CommandeDef("timestamps", "Configuration", "Afficher ou masquer l'heure [HH:MM] des messages", ("heures",)),
     # Inspection
@@ -142,15 +147,33 @@ def lister_modeles_agy() -> list[str]:
         return []
 
 
+def normaliser_effort(valeur: str) -> Optional[str]:
+    """Normalise un nom d'effort ou renvoie None si invalide."""
+    v = valeur.strip().lower()
+    if v in {"", "defaut", "défaut", "default", "auto"}:
+        return ""
+    if v in EFFORTS_VALIDES:
+        return v
+    return None
+
+
 def construire_nouveau_modele(
     spec: str,
     fournisseur_courant: str = "",
+    *,
+    effort: str = "",
+    base_url: str = "",
+    cle_api: str = "",
+    dossier_data: Optional[Path] = None,
 ) -> tuple[object, str, str]:
-    """Construit un nouveau modèle à chaud depuis `/modele [fournisseur:]<nom>`.
+    """Construit un nouveau modèle à chaud depuis `/modele` ou l'assistant interactif.
 
     Retourne `(objet_modele, nom_modele, id_fournisseur)`.
     Lève `ModeleError` si la configuration est invalide ou s'il manque une clé.
     """
+    if dossier_data is not None:
+        _config.charger_env(dossier_data)
+
     cible = spec.strip()
     if not cible:
         raise ModeleError("préciser un nom de modèle, ex. `/modele gemini-4-neon-low`")
@@ -188,25 +211,38 @@ def construire_nouveau_modele(
 
     if fournisseur.commande:
         return (
-            ModeleCLI(commande=[fournisseur.commande], model=modele_nom),
+            ModeleCLI(
+                commande=[fournisseur.commande],
+                model=modele_nom,
+                effort=effort,
+            ),
             modele_nom,
             fournisseur.id,
         )
 
-    secret = providers.cle(fournisseur) or providers.jeton(fournisseur)
-    if not secret:
+    secret = cle_api.strip() or providers.cle(fournisseur) or providers.jeton(fournisseur)
+    if not secret and not fournisseur.cle_optionnelle:
         envs = ", ".join(fournisseur.envs) if fournisseur.envs else fournisseur.jeton
         raise ModeleError(
-            f"{fournisseur.id} : clé ou jeton manquant ({envs})"
+            f"{fournisseur.etiquette} : clé ou jeton manquant ({envs}). "
+            "Tape /modele pour le saisir dans l'assistant."
         )
+    if not secret and fournisseur.cle_optionnelle:
+        secret = "local"
+
+    url_finale = base_url.strip() or fournisseur.base_url
+    if not url_finale:
+        raise ModeleError(f"{fournisseur.etiquette} : adresse URL manquante")
+
     return (
         ModeleAPI(
-            base_url=fournisseur.base_url,
+            base_url=url_finale,
             model=modele_nom,
             api_key=secret,
             max_tokens=8000,
             protocole=fournisseur.protocole,
             agent=fournisseur.agent,
+            effort=effort,
         ),
         modele_nom,
         fournisseur.id,

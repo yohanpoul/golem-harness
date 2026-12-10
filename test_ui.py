@@ -456,6 +456,108 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             self.assertIn("commande inconnue", self._salon(app))
             self.assertIn("/modele", self._salon(app))
 
+    async def test_selecteur_modele_interactif_et_persistance_config_env(self):
+        import json
+        import os
+        from unittest import mock
+        from golem import HarnaisKabbalistique, Inscription
+        from outils import construire_vases
+        from ui import GolemConversation, SelecteurModele
+
+        dossier = Path(tempfile.mkdtemp(prefix="golem-ui-picker-"))
+        harnais = HarnaisKabbalistique(
+            Inscription(portee="test", permissions=["lire"],
+                        duree="le test", proprietaire="test"),
+        )
+        simule = ModeleSimule(["FIN: ok"])
+        boucle = BoucleAgent(
+            harnais, simule, construire_vases(dossier, lambda: simule),
+            journal=lambda ligne: None,
+        )
+        app = GolemConversation(
+            boucle, harnais, dossier / "etat.json", "gemini-4-neon-high",
+            fournisseur_id="antigravity-cli",
+        )
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ANTHROPIC_API_KEY", None)
+            os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+            async with app.run_test(size=(116, 38)) as pilot:
+                # 1. `/modele` sans argument ouvre la modale interactive
+                app.query_one("#saisie").load_text("/modele")
+                await pilot.pause()
+                app.action_envoyer()
+                await pilot.pause()
+                self.assertIsInstance(app.screen, SelecteurModele)
+                modale = app.screen
+
+                # Étape 1 -> choisir Anthropic
+                modale._valider_etape_1("anthropic")
+                await pilot.pause()
+                self.assertEqual(modale._etape, 2)
+
+                # Étape 2 -> sans clé, erreur affichée
+                modale._valider_etape_2()
+                await pilot.pause()
+                self.assertEqual(modale._etape, 2)
+                self.assertEqual(modale.query_one("#erreur-modele").styles.display, "block")
+
+                # Étape 2 -> saisir la clé API et continuer
+                modale.query_one("#champ-cle").value = "sk-ant-test-123"
+                modale._valider_etape_2()
+                await pilot.pause()
+                self.assertEqual(modale._etape, 3)
+
+                # Étape 3 -> filtrer et choisir un modèle personnalisé
+                modale.query_one("#filtre-modele").value = "claude-sonnet-4-20250514"
+                await pilot.pause()
+                modale._valider_etape_3()
+                await pilot.pause()
+                self.assertEqual(modale._etape, 4)
+
+                # Étape 4 -> choisir l'effort medium et valider
+                modale._valider_etape_4("medium")
+                await pilot.pause()
+
+                # Vérifier la fermeture, la bascule à chaud, data/.env (0600) et data/config.json
+                self.assertNotIsInstance(app.screen, SelecteurModele)
+                self.assertEqual(app.fournisseur_id, "anthropic")
+                self.assertEqual(app.modele_nom, "claude-sonnet-4-20250514")
+                self.assertEqual(app.effort, "medium")
+                self.assertEqual(getattr(app.boucle.modele, "protocole", ""), "anthropic")
+
+                env_path = dossier / ".env"
+                self.assertTrue(env_path.is_file())
+                self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
+                self.assertIn('ANTHROPIC_API_KEY="sk-ant-test-123"', env_path.read_text(encoding="utf-8"))
+
+                cfg = json.loads((dossier / "config.json").read_text(encoding="utf-8"))
+                self.assertEqual(cfg["fournisseur"], "anthropic")
+                self.assertEqual(cfg["modele"], "claude-sonnet-4-20250514")
+                self.assertEqual(cfg["effort"], "medium")
+
+                # 2. `/effort low` change l'effort à chaud et met à jour config.json
+                app.query_one("#saisie").load_text("/effort low")
+                await pilot.pause()
+                app.action_envoyer()
+                await pilot.pause()
+                self.assertEqual(app.effort, "low")
+                cfg2 = json.loads((dossier / "config.json").read_text(encoding="utf-8"))
+                self.assertEqual(cfg2["effort"], "low")
+
+                # 3. `/config` ouvre la modale, Entrée avance au clavier (pas interceptée par le salon), puis Échap annule
+                app.query_one("#saisie").load_text("/config")
+                await pilot.pause()
+                app.action_envoyer()
+                await pilot.pause()
+                self.assertIsInstance(app.screen, SelecteurModele)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(app.screen._etape, 2)
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertNotIsInstance(app.screen, SelecteurModele)
+                self.assertEqual(app.fournisseur_id, "anthropic")
+
     @staticmethod
     def _texte(app, selector):
         return app.query_one(selector).render()

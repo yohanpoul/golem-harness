@@ -39,6 +39,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
+import config as _config
 import providers
 from noyau import NOMBRE_ETINCELLES, HarnaisKabbalistique, Inscription
 from outils import construire_vases
@@ -250,6 +251,8 @@ def _modele_du_fournisseur(args: argparse.Namespace) -> Modele:
             f"fournisseur inconnu : {args.fournisseur!r} ; "
             f"connus : {', '.join(providers.noms())}"
         )
+    if fournisseur.id == "simule":
+        return ModeleSimule(list(DEMO_REPONSES))
     if fournisseur.commande:
         modele_nom = args.modele_nom or os.environ.get("GOLEM_MODELE") or ""
         if not modele_nom:
@@ -262,13 +265,15 @@ def _modele_du_fournisseur(args: argparse.Namespace) -> Modele:
         return ModeleCLI(commande=[fournisseur.commande], model=modele_nom,
                          effort=args.effort)
     secret = args.cle or providers.cle(fournisseur) or providers.jeton(fournisseur)
-    if not secret:
+    if not secret and not fournisseur.cle_optionnelle:
         manquant = (
             f"jeton absent de {fournisseur.jeton} : lancer `agy` une fois pour le créer"
             if fournisseur.auth == "oauth"
             else f"aucune clé dans {', '.join(fournisseur.envs) or 'aucune variable déclarée'}"
         )
         raise SystemExit(f"{fournisseur.etiquette} : {manquant} (ou --modele simule)")
+    if not secret and fournisseur.cle_optionnelle:
+        secret = "local"
     modele_nom = args.modele_nom or os.environ.get("GOLEM_MODELE") or ""
     if not modele_nom:
         raise SystemExit(
@@ -279,12 +284,13 @@ def _modele_du_fournisseur(args: argparse.Namespace) -> Modele:
             "n'existe pas de ce côté."
         )
     return ModeleAPI(
-        base_url=fournisseur.base_url,
+        base_url=args.base_url or fournisseur.base_url,
         model=modele_nom,
         api_key=secret,
         max_tokens=args.max_tokens,
         protocole=fournisseur.protocole,
         agent=fournisseur.agent,
+        effort=args.effort,
     )
 
 
@@ -378,6 +384,8 @@ def _ouvrir_conversation(
     modele_nom: str,
     sur_update=None,
     fournisseur_id: str = "",
+    effort: str = "",
+    base_url: str = "",
 ) -> int:
     """La conversation, à la hauteur des grands harnais.
 
@@ -396,6 +404,8 @@ def _ouvrir_conversation(
         modele_nom,
         sur_update=sur_update,
         fournisseur_id=fournisseur_id,
+        effort=effort,
+        base_url=base_url,
     )
 
 
@@ -703,6 +713,20 @@ def principal(argv: list[str] | None = None) -> int:
     # cette option, une tâche lancée depuis un dossier de protocole écrivait ses
     # fichiers à la racine du dépôt (data/data/tikkun.md).
     dossier_course = Path(args.dossier).expanduser() if args.dossier else DATA
+    _config.charger_env(dossier_course)
+    cfg = _config.charger_config(dossier_course)
+    if (
+        args.fournisseur is None
+        and args.modele is None
+        and cfg.get("fournisseur") in providers.REGISTRE
+    ):
+        args.fournisseur = cfg["fournisseur"]
+        if not args.modele_nom and cfg.get("modele"):
+            args.modele_nom = cfg["modele"]
+        if not args.effort and cfg.get("effort"):
+            args.effort = cfg["effort"]
+        if not args.base_url and cfg.get("base_url"):
+            args.base_url = cfg["base_url"]
     coffre = (Path(args.coffre).expanduser() if args.coffre
               else _coffre_auto(DATA))
     if coffre is not None:
@@ -786,6 +810,8 @@ def principal(argv: list[str] | None = None) -> int:
                     dossier_course, inscription_courante
                 ),
                 fournisseur_id=args.fournisseur or ("simule" if args.modele == "simule" else ""),
+                effort=args.effort,
+                base_url=args.base_url or "",
             )
         rapport = boucle.tourner(args.tache)
     except ModeleError as exc:

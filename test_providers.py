@@ -26,6 +26,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import config as _config
 import providers
 from golem import construire_modele, principal
 from runtime import ModeleAPI, ModeleError
@@ -65,31 +66,50 @@ class Enregistreur:
 
 
 class TestRegistre(unittest.TestCase):
-    def test_les_cinq_voies_sont_declarees(self):
-        self.assertEqual(
-            sorted(providers.noms()),
-            sorted(["antigravity-cli", "google-abonnement", "google-ai-studio",
-                    "openrouter", "simule"]),
-        )
+    def test_les_voies_principales_sont_declarees(self):
+        connus = set(providers.noms())
+        for attendu in (
+            "antigravity-cli",
+            "openai-codex",
+            "google-abonnement",
+            "openrouter",
+            "google-ai-studio",
+            "anthropic",
+            "openai",
+            "deepseek",
+            "xai",
+            "mistral",
+            "kimi",
+            "ollama",
+            "lmstudio",
+            "custom",
+            "simule",
+        ):
+            self.assertIn(attendu, connus)
 
     def test_l_abonnement_est_oauth_et_les_clus_sont_api_key(self):
         """La distinction d'Hermès : `auth_type` oauth contre un tuple de clé."""
         self.assertEqual(providers.REGISTRE["google-abonnement"].auth, "oauth")
         self.assertEqual(providers.REGISTRE["antigravity-cli"].auth, "oauth")
+        self.assertEqual(providers.REGISTRE["openai-codex"].auth, "oauth")
         self.assertEqual(providers.REGISTRE["openrouter"].auth, "api-key")
         self.assertEqual(providers.REGISTRE["google-ai-studio"].auth, "api-key")
+        self.assertEqual(providers.REGISTRE["anthropic"].protocole, "anthropic")
+        self.assertEqual(providers.REGISTRE["ollama"].auth, "local")
+        self.assertTrue(providers.REGISTRE["ollama"].cle_optionnelle)
         self.assertEqual(providers.REGISTRE["simule"].auth, "simule")
 
     def test_seule_la_voie_client_porte_un_commande(self):
         """`agy` porte la route de Néon ; les autres voies parlent HTTP."""
         self.assertEqual(providers.REGISTRE["antigravity-cli"].commande, "agy")
         self.assertEqual(providers.REGISTRE["antigravity-cli"].protocole, "cli")
-        for identifiant in ("google-abonnement", "openrouter", "google-ai-studio", "simule"):
-            self.assertEqual(providers.REGISTRE[identifiant].commande, "")
+        for identifiant, f in providers.REGISTRE.items():
+            if identifiant != "antigravity-cli":
+                self.assertEqual(f.commande, "")
 
     def test_seule_la_voie_abonnement_parle_le_protocole_de_code_assist(self):
         self.assertEqual(providers.REGISTRE["google-abonnement"].protocole, "code-assist")
-        for identifiant in ("openrouter", "google-ai-studio"):
+        for identifiant in ("openrouter", "google-ai-studio", "openai", "deepseek", "mistral"):
             self.assertEqual(providers.REGISTRE[identifiant].protocole, "openai")
 
     def test_l_abonnement_porte_un_user_agent_antigravity(self):
@@ -99,7 +119,7 @@ class TestRegistre(unittest.TestCase):
 
     def test_resoudre_refuse_un_identifiant_inconnu(self):
         with self.assertRaises(KeyError):
-            providers.resoudre("mistral")
+            providers.resoudre("fournisseur-inexistant")
 
 
 class TestSecrets(unittest.TestCase):
@@ -237,18 +257,18 @@ class TestCLI(unittest.TestCase):
         erreur = io.StringIO()
         with redirect_stderr(erreur):
             with self.assertRaises(SystemExit):
-                principal(["--fournisseur", "mistral", "--modele-nom", "m", "tâche"])
+                principal(["--fournisseur", "fournisseur-inexistant", "--modele-nom", "m", "tâche"])
         texte = erreur.getvalue()
-        self.assertIn("mistral", texte)
+        self.assertIn("fournisseur-inexistant", texte)
         self.assertIn("google-abonnement", texte)
 
     def test_construire_modele_refuse_un_fournisseur_inconnu(self):
         """Le registre est la seule source : hors registre, pas de modèle."""
-        args = argparse.Namespace(fournisseur="mistral", modele="api", cle=None,
-                                  modele_nom=None, max_tokens=100)
+        args = argparse.Namespace(fournisseur="fournisseur-inexistant", modele="api", cle=None,
+                                  modele_nom=None, max_tokens=100, base_url=None, effort="")
         with self.assertRaises(SystemExit) as exc:
             construire_modele(args)
-        self.assertIn("mistral", str(exc.exception))
+        self.assertIn("fournisseur-inexistant", str(exc.exception))
         self.assertIn("google-abonnement", str(exc.exception))
 
     def test_fournisseurs_affiche_le_registre(self):
@@ -275,6 +295,50 @@ class TestCLI(unittest.TestCase):
                 with self.assertRaises(SystemExit) as exc:
                     principal(["--fournisseur", "google-abonnement", "tâche"])
         self.assertIn("--modele-nom", str(exc.exception))
+
+
+class TestConfigEtPersistance(unittest.TestCase):
+    def test_enregistrer_secret_env_pose_droits_0600_et_met_a_jour(self):
+        dossier = Path(tempfile.mkdtemp(prefix="golem-cfg-"))
+        with mock.patch.dict(os.environ, {}, clear=True):
+            chemin = _config.enregistrer_secret_env(dossier, "DEEPSEEK_API_KEY", "sk-1")
+            self.assertEqual(chemin.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(os.environ["DEEPSEEK_API_KEY"], "sk-1")
+            _config.enregistrer_secret_env(dossier, "DEEPSEEK_API_KEY", "sk-2")
+            contenu = chemin.read_text(encoding="utf-8")
+            self.assertEqual(contenu.count("DEEPSEEK_API_KEY="), 1)
+            self.assertIn('DEEPSEEK_API_KEY="sk-2"', contenu)
+
+        with mock.patch.dict(os.environ, {}, clear=True):
+            charge = _config.charger_env(dossier)
+            self.assertEqual(charge["DEEPSEEK_API_KEY"], "sk-2")
+            self.assertEqual(os.environ["DEEPSEEK_API_KEY"], "sk-2")
+
+    def test_enregistrer_et_charger_config_json(self):
+        dossier = Path(tempfile.mkdtemp(prefix="golem-cfg-json-"))
+        _config.enregistrer_config(
+            dossier,
+            fournisseur="ollama",
+            modele="qwen3:32b",
+            effort="low",
+            base_url="http://127.0.0.1:11434/v1",
+        )
+        lu = _config.charger_config(dossier)
+        self.assertEqual(lu["fournisseur"], "ollama")
+        self.assertEqual(lu["modele"], "qwen3:32b")
+        self.assertEqual(lu["effort"], "low")
+        self.assertEqual(lu["base_url"], "http://127.0.0.1:11434/v1")
+
+    def test_est_pret_distingue_local_cle_et_manquant(self):
+        ok_local, _ = providers.est_pret(providers.OLLAMA)
+        self.assertTrue(ok_local)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            ok_abs, detail = providers.est_pret(providers.DEEPSEEK)
+            self.assertFalse(ok_abs)
+            self.assertIn("DEEPSEEK_API_KEY", detail)
+        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-ok"}, clear=True):
+            ok_pres, _ = providers.est_pret(providers.DEEPSEEK)
+            self.assertTrue(ok_pres)
 
 
 if __name__ == "__main__":
