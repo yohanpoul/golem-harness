@@ -113,6 +113,8 @@ class TestInterfaceVersion4(unittest.TestCase):
     def test_worker_parametre_exclusive_sans_coquille(self):
         source = (Path(__file__).parent / "ui.py").read_text(encoding="utf-8")
         self.assertNotIn("exclusivee", source)
+        self.assertNotIn("run_worker(self._tourner(", source)
+        self.assertIn("functools.partial(self._tourner, texte)", source)
         self.assertIn("exclusive=True", source)
 
 
@@ -198,6 +200,35 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             app.action_theme()
             await pilot.pause()
             self.assertFalse(app.screen.has_class("theme-clair"))
+
+    async def test_vrai_thread_worker_ne_plante_pas(self):
+        import functools
+        from golem import HarnaisKabbalistique, Inscription
+        from outils import construire_vases
+        from ui import GolemConversation
+
+        dossier = Path(tempfile.mkdtemp(prefix="golem-ui-thr-"))
+        harnais = HarnaisKabbalistique(
+            Inscription(portee="test", permissions=["lire"],
+                        duree="le test", proprietaire="test"),
+        )
+        simule = ModeleSimule(["FIN: réponse depuis le thread."])
+        boucle = BoucleAgent(
+            harnais, simule, construire_vases(dossier, lambda: simule),
+            journal=lambda ligne: None,
+        )
+        app = GolemConversation(boucle, harnais, dossier / "etat.json", "simulé")
+        async with app.run_test(size=(100, 30)) as pilot:
+            app._occupe = True
+            worker = app.run_worker(
+                functools.partial(app._tourner, "Test thread"),
+                thread=True,
+                exclusive=True,
+            )
+            await worker.wait()
+            await pilot.pause(0.1)
+            self.assertIn("● réponse depuis le thread.", self._salon(app))
+            self.assertFalse(app._occupe)
 
     @staticmethod
     def _texte(app, selector):

@@ -23,6 +23,7 @@ sobre de `_discuter` (rien n'est perdu).
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import subprocess
@@ -598,7 +599,11 @@ class GolemConversation(App):
         if self.is_headless:
             self._tourner(texte)
         else:
-            self.run_worker(self._tourner(texte), thread=True, exclusive=True)
+            self.run_worker(
+                functools.partial(self._tourner, texte),
+                thread=True,
+                exclusive=True,
+            )
 
     def _tourner(self, texte: str) -> None:
         """Le tour complet de la boucle, hors thread principal."""
