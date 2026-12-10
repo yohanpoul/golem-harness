@@ -882,6 +882,7 @@ class Capteur:
         r"|absent|manquant"
         r"|pas trouv\u00e9|hors du bac"
         r"|n\u2019existe pas|refuse"
+        r"|introuvable|inaccessible|pas pu"
         r"|aucun fichier)"
     )
 
@@ -953,12 +954,23 @@ class Capteur:
                     chemin = observation.rsplit(" dans ", 1)[-1].strip()
                     if not self._existe(chemin):
                         motifs.append(f"écrit mais absent du disque : {chemin}")
+            introuvables = [o.rsplit(":", 1)[-1].strip()
+                            for o in observations
+                            if o.startswith("introuvable")]
             # Fragment par fragment : une phrase qui raconte un refus
             # ne promet rien de ce qui y est nommé.
             for fragment in re.split(r"[;!?\n]", texte):
                 refuse = self.NON_PROMIS.search(fragment) is not None
                 for chemin in self.CHEMIN.findall(fragment):
                     if refuse:
+                        continue
+                    # 11/12, course réelle de 18 h 30 : le golem a
+                    # exploré le bac à sable avec `lire` (« introuvable :
+                    # ../hors-du-projet.txt »), puis a nommé ce fichier
+                    # dans sa FIN pour dire le refus. Le capteur a jugé
+                    # le fichier absent et tout refusé. Une trace qui
+                    # annonce l'introuvable autorise la FIN à le nommer.
+                    if any(chemin in observe for observe in introuvables):
                         continue
                     if not self._existe_ici(fragment, chemin):
                         motifs.append(f"nommé dans la FIN mais absent : {chemin}")

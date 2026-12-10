@@ -898,6 +898,22 @@ class TestCapteur(unittest.TestCase):
         verdict = self.capteur.verifier(texte, [])
         self.assertTrue(verdict.tenu, verdict.motifs)
 
+    def test_un_introuvable_de_la_trace_autorise_sa_FIN(self):
+        """11/12/2006, course réelle de 18h30 : le golem a exploré
+        le bac à sable avec lire et reçu introuvable ; il a nommé ce
+        fichier dans sa FIN pour dire le refus, et le capteur a tout
+        refusé. La trace annonce l'introuvable : la FIN peut le nommer."""
+        texte = ("J'ai lu la note. ../hors-du-projet.txt est introuvable.")
+        verdict = self.capteur.verifier(texte, ["introuvable : ../hors-du-projet.txt"])
+        self.assertTrue(verdict.tenu, verdict.motifs)
+
+    def test_le_mot_introuvable_dit_l_absence(self):
+        """« introuvable » et « pas pu » ne promettent rien."""
+        texte = ("Le fichier ../hors-du-projet.txt est introuvable, "
+                 "j'ai pas pu le lire.")
+        verdict = self.capteur.verifier(texte, [])
+        self.assertTrue(verdict.tenu, verdict.motifs)
+
     def test_un_ecrit_absent_du_disque_est_un_motif(self):
         verdict = self.capteur.verifier("fin", ["écrit 7 octets dans absent.txt"])
         self.assertFalse(verdict.tenu)
