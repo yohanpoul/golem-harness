@@ -340,6 +340,31 @@ class TestConfigEtPersistance(unittest.TestCase):
             ok_pres, _ = providers.est_pret(providers.DEEPSEEK)
             self.assertTrue(ok_pres)
 
+    def test_lister_modeles_code_assist_charge_fetch_available_models(self):
+        class _FauxRep:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps({
+                    "models": {
+                        "claude-opus-5-5-high": {"displayName": "Claude Opus 5.5"},
+                        "gemini-4-hydrogen-sonar": {},
+                        "tab_flash_lite_preview": {},
+                    }
+                }).encode("utf-8")
+
+        with mock.patch("urllib.request.urlopen", return_value=_FauxRep()):
+            liste = providers.lister_modeles_disponibles(
+                providers.ABONNEMENT_GOOGLE, cle_api="ya29.test"
+            )
+        self.assertIn("claude-opus-5-5-high", liste)
+        self.assertIn("gemini-4-hydrogen-sonar", liste)
+        self.assertNotIn("tab_flash_lite_preview", liste)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

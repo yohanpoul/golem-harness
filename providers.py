@@ -114,8 +114,20 @@ ABONNEMENT_GOOGLE = Fournisseur(
     protocole="code-assist",
     agent="Antigravity/1.0 (golem)",
     categorie="Abonnement",
-    modeles_defaut=("gemini-3-flash", "gemini-4-hydrogen-sonar", "gemini-3.5-flash-lite"),
-    note="Jeton d'agy ; en-tête Antigravity requis par Google.",
+    modeles_defaut=(
+        "claude-opus-5-5-high",
+        "claude-opus-5-5-medium",
+        "claude-opus-5-5-low",
+        "claude-sonnet-5-5-high",
+        "claude-sonnet-5-5-medium",
+        "claude-sonnet-5-5-low",
+        "gemini-4-hydrogen-sonar",
+        "gemini-3-flash",
+        "gemini-3.8-flash-tiered",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+    ),
+    note="Abonnement Google en HTTP direct (sans lancer agy) : Opus 5.5, Sonnet 5.5 et Gemini.",
 )
 
 # ── Clés d'API directes (HTTP SSE streaming) ─────────────────────
@@ -368,6 +380,33 @@ def lister_modeles_disponibles(
                         trouves.append(part)
         except Exception:
             pass
+    elif f.protocole == "code-assist" and (base_url or f.base_url):
+        url = (base_url or f.base_url).rstrip("/") + ":fetchAvailableModels"
+        secret = cle_api or cle(f) or jeton(f)
+        if secret:
+            tetes = {
+                "Authorization": f"Bearer {secret}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            }
+            if f.agent:
+                tetes["User-Agent"] = f.agent
+            try:
+                req = urllib.request.Request(url, data=b"{}", headers=tetes, method="POST")
+                with urllib.request.urlopen(req, timeout=4) as rep:
+                    data = json.loads(rep.read().decode("utf-8", errors="replace"))
+                    models = data.get("models") if isinstance(data, dict) else None
+                    if isinstance(models, dict):
+                        for mid in sorted(models.keys()):
+                            if (
+                                isinstance(mid, str)
+                                and mid
+                                and not mid.startswith("tab_")
+                                and mid not in trouves
+                            ):
+                                trouves.append(mid)
+            except Exception:
+                pass
     elif f.protocole == "openai" and (base_url or f.base_url):
         url = (base_url or f.base_url).rstrip("/") + "/models"
         secret = cle_api or cle(f) or jeton(f)
