@@ -332,7 +332,7 @@ voie de connexion réelle ✅, la surface d'outils ✅ (les cinq vases, tenus en
 course réelle), le tikkun automatique ✅ (le débordement absorbé en course
 réelle), la mémoire reliée à la maturation ✅ (niveau 8), l'expérience de usage
 ✅ (le chat `--chat`, tenu en course réelle). **La V1 est décrétée le 09/12.**
-Les pas suivants composent la **V2**, selon la règle des versions : V1 puis V2, jamais de version intermédiaire (`AGENTS.md`). Ils sont : `session/request_permission` pour demander l'accord du client avant un geste, le bac à sable d'`executer`, et Orca comme porte gratuite.
+Les pas suivants composent la **V2**, selon la règle des versions : V1 puis V2, jamais de version intermédiaire (`AGENTS.md`). Le bac à sable d'`executer` est fait le 11/12 ; restent `session/request_permission`, pour demander l'accord du client avant un geste, et Orca, porte gratuite.
 
 
 ## La V1 (commencée le 11/12)
@@ -436,6 +436,6 @@ point de doctrine : la kavanah (Zohar Raaya Mehemna 122a, Tanya Iguret
 Ha-Teshuvah ch. 4, Kuntres Acharon) fait que l'être ne monte que sur une
 rupture réelle et intentée ; sans kavanah, le vase se répare et l'âme reste.
 
-Ce qui vient ensuite est la **V2** : `session/request_permission` (demander l'accord du client avant un geste), le bac à sable `executer`, et Orca comme porte gratuite. Et le fond demeure : la Kabbale est le puits sans fin de la structure interne ; le client, lui, ne lit que du langage courant.
-comme porte) puis la **V2** (`golem serve`, l'ACP). Et le fond demeure : la
-Kabbale est un puits sans fin qui fra grandir le harnais de V1 à V100.
+Ce qui vient ensuite est **la V2** : `session/request_permission` (demander l'accord du client avant un geste) et Orca, porte gratuite. Le bac à sable d'`executer` est fait le 11/12. Et le fond demeure : la Kabbale est le puits sans fin de la structure interne ; le client, lui, ne lit que du langage courant.
+Le fond demeure : la Kabbale est un puits sans fin, et le harnais
+monte de niveau en niveau : un niveau, puis un autre.
