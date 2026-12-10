@@ -338,20 +338,22 @@ Les pas suivants composent la **V2**, selon la règle des versions : V1 puis V2,
 ## La V1 (commencée le 11/12)
 
 1. **`lexique.py`** : la table qui rend chaque pièce du harnais en langage
-   courant, vrrouillée par `test_lexique.py`. Terminal, écran et constitution
+   courant, verrouillé par `test_lexique.py`. Écran, terminal et constitution
    au modèle passent tous par elle. **Fait.**
 2. **Le journal parle la langue du client** : `runtime.py` écrit « demande au
    modèle », « outil écrire : … », « fin acceptée », « contexte étendu » ;
-   `ui.analysr_journal` lit ces mêmes mots. **Fait.**
+   `ui.analyser_journal` lit ces mêmes mots. **Fait.**
 3. **`golem serve` : le protocole client-agent (ACP)**. **Fait le 10/12**
    (`acp.py`, quatorze tests). Golem devient pilotable par n'importe quel
-   client (Zed, le bouton de Studio, Orca) ; c'est ce que Hrmès Agent n'a pas.
+   client (Zed, le bouton de Studio, Orca) ; c'est ce que Hermès Agent n'a pas.
    Trois choses ne le sont pas encore, et sont dites : le client n'est pas
    consulté avant un geste, l'annulation agit entre deux tours, une image est
    nommée plutôt que lue.
-4. **Le bac à sable de `executr`**. À faire : une commande part dans un dossier
-   déclaré, avec ce qui y est lu et écrit. C'est ce qui rend l'agent vraiment
-   autonome.
+4. **Le bac à sable d'`executer`**. **Fait le 11/12** (`outils.py`,
+   `LIMITE_INVENTAIRE`, quatre tests). Une commande part dans un dossier
+   déclaré ; un `workdir` qui sort du projet rend une phrase au lieu de
+   s'exécuter en silence, et l'observation dit ce que le dossier a écrit.
+   C'est ce qui rend le geste vérifiable à la main, sans lire le journal.
 
 ### Conduire Golem par un client
 
