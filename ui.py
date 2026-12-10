@@ -1279,6 +1279,9 @@ class GolemConversation(App):
     """L'application Textual Version 4 : dialogue épuré et carte outils groupée."""
 
     TITLE = "Golem"
+    # Sélection à la souris : elle est permise, comme dans les autres
+    # harnais Textual ; ce qui est copié au relâchement est son effet.
+    ALLOW_SELECT = True
 
     BINDINGS = [
         Binding("enter", "envoyer", "Envoyer", priority=True),
@@ -1286,6 +1289,7 @@ class GolemConversation(App):
         Binding("ctrl+p", "palette", "Commandes", priority=True),
         Binding("ctrl+t", "theme", "Thème clair/sombre", priority=True),
         Binding("ctrl+q", "quitter", "Quitter", priority=True),
+        Binding("ctrl+c", "copier", "Copier", priority=True),
     ]
 
     def __init__(
@@ -2720,6 +2724,50 @@ class GolemConversation(App):
 
     def action_quitter(self) -> None:
         self.exit()
+
+
+    # ── Sélectionner, et copier ──────────────────────────────────
+
+    def _copier_la_selection(self) -> Optional[str]:
+        """Copie au presse-papiers ce qui est sélectionné à l'écran.
+
+        11/12/2026, usage réel : Yohan ne pouvait pas sélectionner la phrase
+        d'une course ni la recopier, et la redemandait par message à chaque
+        fois. Le relâchement de la souris copie la sélection ; sans
+        sélection, Ctrl+C / Cmd+C copie la dernière réponse du golem.
+        """
+        try:
+            choix = self.screen.get_selected_text()
+        except Exception:
+            choix = None
+        if not choix or not choix.strip():
+            return None
+        propre = choix.strip()
+        self.copy_to_clipboard(propre)
+        self._ajouter_entree({
+            "type": "note",
+            "texte": "sélection copiée (" + str(len(propre)) + " caractères)",
+        })
+        return propre
+
+    def action_copier(self) -> None:
+        """Copie la sélection (Ctrl+C / Cmd+C), sinon la dernière réponse."""
+        if self._copier_la_selection():
+            return
+        cible = self._derniere_reponse or ""
+        if not cible:
+            reponses = [str(e.get("texte", "")) for e in self._historique_salon
+                        if e.get("type") == "reponse"]
+            cible = reponses[-1] if reponses else ""
+        if cible:
+            self.copy_to_clipboard(cible)
+            self._ajouter_entree(
+                {"type": "note", "texte": "dernière réponse copiée"}
+            )
+
+    def on_mouse_up(self, event) -> None:
+        """Relâcher la souris copie ce qui vient d'être sélectionné."""
+        self.set_timer(0.05, self._copier_la_selection)
 
 
 if TEXTUAL:

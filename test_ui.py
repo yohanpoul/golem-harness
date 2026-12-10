@@ -373,6 +373,41 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(flux.styles.display, "none")
 
+    async def test_une_selection_est_copiable(self):
+        """11/12/2026 : la souris peut sélectionner ; le relâchement et
+        Ctrl+C copient. C'était le défaut qui obligeait à redemander la
+        phrase de chaque course par écrit."""
+        from golem import HarnaisKabbalistique, Inscription
+        from outils import construire_vases
+        from ui import GolemConversation
+
+        dossier = Path(tempfile.mkdtemp(prefix="golem-ui-selection-"))
+        harnais = HarnaisKabbalistique(
+            Inscription(portee="test", permissions=["lire"],
+                        duree="le test", proprietaire="test"),
+        )
+        simule = ModeleSimule(["FIN: phrase à recopier"])
+        boucle = BoucleAgent(
+            harnais, simule, construire_vases(dossier, lambda: simule),
+            journal=lambda ligne: None,
+        )
+        app = GolemConversation(boucle, harnais, dossier / "etat.json", "simulé")
+        self.assertTrue(app.ALLOW_SELECT)
+        self.assertIn("copier", [b.action for b in app.BINDINGS])
+        self.assertTrue(callable(app.on_mouse_up))
+        async with app.run_test(size=(100, 30)) as pilot:
+            # Sans sélection, rien n’est annoncé.
+            self.assertIsNone(app._copier_la_selection())
+            # Ctrl+C sans sélection copie la dernière réponse.
+            app._derniere_reponse = "une phrase à conserver"
+            app.action_copier()
+            await pilot.pause()
+            notes = "\n".join(str(e.get("texte", ""))
+                                for e in app._historique_salon)
+            self.assertIn("copiée", notes)
+
+        self.assertTrue(hasattr(GolemConversation, "_copier_la_selection"))
+
     async def test_commandes_slash_hermes_dans_conversation(self):
         from golem import HarnaisKabbalistique, Inscription
         from outils import construire_vases
