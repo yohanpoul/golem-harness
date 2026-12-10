@@ -872,8 +872,15 @@ class Capteur:
     Le capteur ne remplace pas le juge : il juge l'acte, pas l'intention.
     """
 
-    # Un chemin nommé dans une réponse finale : fichier.txt, sous/dossier/x.md…
-    CHEMIN = re.compile(r"[\w./-]+\.(?:txt|md|json|py|yaml|yml|html|csv|sh)\b")
+    # Un chemin de fichier, nommé dans une réponse : le point avant
+    # l'extension est requis (sinon « une note de test » passerait).
+    CHEMIN = re.compile(r"[\w./-]+\.[A-Za-z]{1,5}\b")
+    # Ce qui dit qu'une chose manque ou a été refusée : ce n'est pas
+    # une promesse d'existence. Une FIN honnête cite aussi ses refus.
+    NON_PROMIS = re.compile(
+        r"(refus\u00e9|ignor\u00e9|absent|manquant|pas trouv"
+        r"|hors du bac|n\u2019existe pas|aucun fichier)"
+    )
 
     def __init__(self, racine: Optional[Path] = None, coffre: Optional[Path] = None) -> None:
         self.racine = Path(racine) if racine is not None else None
@@ -920,9 +927,15 @@ class Capteur:
                     chemin = observation.rsplit(" dans ", 1)[-1].strip()
                     if not self._existe(chemin):
                         motifs.append(f"écrit mais absent du disque : {chemin}")
-            for chemin in self.CHEMIN.findall(texte):
-                if not self._existe(chemin):
-                    motifs.append(f"nommé dans la FIN mais absent : {chemin}")
+            # Fragment par fragment : une phrase qui raconte un refus
+            # ne promet rien de ce qui y est cité.
+            for fragment in re.split(r"[;!?\n]", texte):
+                refuse = self.NON_PROMIS.search(fragment) is not None
+                for chemin in self.CHEMIN.findall(fragment):
+                    if refuse:
+                        continue
+                    if not self._existe(chemin):
+                        motifs.append(f"nommé dans la FIN mais absent : {chemin}")
         return Verdict(tenu=not motifs, motifs=motifs)
 
 

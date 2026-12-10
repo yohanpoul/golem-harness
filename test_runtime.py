@@ -820,6 +820,19 @@ class TestCapteur(unittest.TestCase):
         self.assertFalse(verdict.tenu)
         self.assertIn("FIN sans texte", verdict.motifs[0])
 
+    def test_une_fin_qui_raconte_un_refus_tient(self):
+        """11/12/2026, course réelle : le golem écrivait
+        `sous/essai.txt` et racontait le refus du bac à sable pour
+        `essai_hors.txt`. Le capteur a exigé ce fichier-là, absent parce
+        que refusé, et a rejeté une FIN vraie : la course n'a pas abouti.
+        Une phrase qui raconte un refus ne promet rien de ce qu'elle cite."""
+        texte = (
+            "J’ai écrit `sous/essai.txt`. La commande dans `../` a é"
+            "été refusée ; `essai_hors.txt` n’existe pas."
+        )
+        verdict = self.capteur.verifier(texte, [])
+        self.assertTrue(verdict.tenu, verdict.motifs)
+
     def test_un_ecrit_absent_du_disque_est_un_motif(self):
         verdict = self.capteur.verifier("fin", ["écrit 7 octets dans absent.txt"])
         self.assertFalse(verdict.tenu)
