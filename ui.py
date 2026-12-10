@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """
-Golem : l'écran de conversation.
-================================
+Golem : l'écran de conversation (Version 4).
+============================================
 
-Le client en terminal du harnais, au même niveau de design que les grands
-harnais de la cartographie (Pi, Gemini CLI, Claude Code) : un écran plein
-cadre, une conversation lisible, une barre d'état, des thèmes.
+Le client en terminal du harnais :
+- fond charbon neutre et accents violets (lisibles en sombre et en clair) ;
+- séparation nette entre qui parle : flèche orange « ❯ » pour toi,
+  rond violet « ● » pour Golem, zéro boîte autour du dialogue ;
+- carte d'outils groupée par tour avec coloration des diffs (+/-) ;
+- en-tête avec dossier, branche Git, outils, mémoires et jauge de contexte ;
+- barre inférieure compacte avec modèle, statut et raccourcis.
 
-La règle de fond (Yohan, 09/12/2026) : **l'écran parle le langage courant.**
+La règle de fond (Yohan, 09/12/2026) : l'écran parle le langage courant.
 La Kabbale est la source du code, pas le vocabulaire de l'utilisateur. Ni
 vessel, ni deveikut, ni tikkun à l'écran : ces noms vivent dans le code ;
 la personne qui discute reçoit des cartes d'outils lisibles, des réponses
-rendues, une barre d'état sobre.
+rendues et une barre d'état sobre.
 
 Textual est la seule dépendance. Sans elle, `golem.py` retombe sur le REPL
 sobre de `_discuter` (rien n'est perdu).
@@ -19,14 +23,17 @@ sobre de `_discuter` (rien n'est perdu).
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import time
 from datetime import datetime
 from pathlib import Path
 
 try:
     from textual.app import App, ComposeResult
     from textual.binding import Binding
-    from textual.containers import Vertical
+    from textual.containers import Horizontal
     from textual.widgets import RichLog, Static, TextArea
 
     TEXTUAL = True
@@ -35,11 +42,9 @@ except ImportError:  # pas de Textual : le REPL sobre prend le relais
 
 from runtime import BoucleAgent, ModeleError
 
-VERSION = "V1"
+VERSION = "v1.0"
 
-# Les cinq vases, dits en langage courant. C'est la seule traduction que
-# l'utilisateur voit : « écriture » plutôt que « ecrire », « délégation »
-# plutôt que « deleguer ».
+# Les cinq vases, dits en langage courant.
 ETIQUETTES_OUTILS = {
     "lire": "lecture",
     "ecrire": "écriture",
@@ -51,9 +56,54 @@ ETIQUETTES_OUTILS = {
 # Une ligne du journal de la boucle : « [tour 2] outil ecrire → … ».
 _JOURNAL = re.compile(r"^\[tour (\d+)\]\s+(.*)$")
 
-# Limite d'affichage d'une observation d'outil : la boucle coupe déjà à
-# LIMITE_OBSERVATION ; l'écran resserre pour rester lisible.
+# Limite d'affichage d'une observation d'outil dans la carte.
 _LIMITE_CARTE = 600
+
+# Palettes officielles Version 4 (Sombre charbon/violet/orange + Clair).
+PALETTES = {
+    "sombre": {
+        "bg": "#121215",
+        "header": "#0c0c0f",
+        "panel": "#191920",
+        "border": "#2d2d3a",
+        "text": "#e6e6ef",
+        "text_user": "#fff7ed",
+        "muted": "#9090a3",
+        "dim": "#656578",
+        "user": "#ff8204",
+        "golem": "#bb9af7",
+        "sec": "#7aa2f7",
+        "ok": "#9ece6a",
+        "ok_bg": "#152918",
+        "err": "#f7768e",
+        "err_bg": "#32151c",
+        "path": "#ff9e64",
+        "badge_bg": "#271f38",
+        "badge_fg": "#bb9af7",
+        "gauge_empty": "#2d2d3a",
+    },
+    "clair": {
+        "bg": "#f7f7fa",
+        "header": "#ededf3",
+        "panel": "#ffffff",
+        "border": "#d6d6e4",
+        "text": "#181820",
+        "text_user": "#1f1206",
+        "muted": "#5c5c70",
+        "dim": "#85859a",
+        "user": "#d95f02",
+        "golem": "#6d28d9",
+        "sec": "#2563eb",
+        "ok": "#15803d",
+        "ok_bg": "#e7f7ec",
+        "err": "#be123c",
+        "err_bg": "#fdecef",
+        "path": "#c2410c",
+        "badge_bg": "#ede9fe",
+        "badge_fg": "#5b21b6",
+        "gauge_empty": "#d6d6e4",
+    },
+}
 
 
 def etiquette_outil(nom: str) -> str:
@@ -64,11 +114,9 @@ def etiquette_outil(nom: str) -> str:
 def analyser_journal(ligne: str) -> dict | None:
     """Décomposer une ligne du journal de la boucle en carte d'écran.
 
-    Retourne None si la ligne n'est pas un événement d'écran (dans ce cas
-    le REPL sobre l'affiche telle quelle). Les types :
-
+    Retourne None si la ligne n'est pas un événement d'écran. Les types :
     * ``reflexion`` : le modèle réfléchit (tour N) ;
-    * ``outil``     : un vase est appelé (nom, arguments, résultat) ;
+    * ``outil``     : un outil est appelé (nom en langage courant, résultat) ;
     * ``note``      : événement discret (contexte étendu, permission).
     """
     match = _JOURNAL.match(ligne)
@@ -77,7 +125,7 @@ def analyser_journal(ligne: str) -> dict | None:
     tour, reste = match.groups()
     if reste.startswith("prière au modèle") or reste.startswith(
         "le modèle répond"
-    ):
+    ) or reste.startswith("FIN tenue par"):
         return {"type": "reflexion", "tour": int(tour)}
     match = re.match(r"outil (\w+) → (.*)$", reste, re.DOTALL)
     if match:
@@ -88,7 +136,10 @@ def analyser_journal(ligne: str) -> dict | None:
             "resultat": match.group(2),
         }
     if reste.startswith("débordement absorbé"):
-        return {"type": "note", "texte": "contexte étendu pour tenir la conversation"}
+        return {
+            "type": "note",
+            "texte": "contexte étendu pour tenir la conversation",
+        }
     if reste.startswith("permission refusée") or reste.startswith("golem :"):
         return {"type": "note", "texte": reste}
     return {"type": "note", "texte": reste}
@@ -100,81 +151,295 @@ def texte_rapport(rapport) -> str:
         return rapport.reponse or "(réponse vide)"
     texte = f"La course n'a pas abouti ({rapport.tours} tours) : {rapport.echec}"
     if rapport.debordement:
-        texte += " — contexte trop plein ; relance après réparation."
+        texte += " ; contexte trop plein, relance après réparation."
     return texte
+
+
+def detecter_branche_git(dossier: Path | None = None) -> str:
+    """Renvoie le nom de la branche Git courante, ou chaîne vide hors dépôt."""
+    cible = str(dossier or Path.cwd())
+    try:
+        res = subprocess.run(
+            ["git", "-C", cible, "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+        if res.returncode == 0:
+            return res.stdout.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def calculer_pourcentage_contexte(boucle) -> int:
+    """Estime le taux d'occupation réel du contexte (0 à 100 %)."""
+    seuil = max(1, int(getattr(boucle, "seuil_debordement", 20000) or 20000))
+    observations = getattr(boucle, "_observations", []) or []
+    taille_obs = sum(len(str(o)) for o in observations)
+    try:
+        taille_base = len(boucle.prompt_constitution())
+    except Exception:
+        taille_base = 1200
+    pct = int(round(((taille_base + taille_obs) / seuil) * 100))
+    return max(1, min(100, pct))
+
+
+def construire_jauge_contexte(pct: int, palette: dict[str, str], largeur: int = 12) -> str:
+    """Construit une jauge segmentée colorée en markup Rich (système/outils/mémoire/chat)."""
+    remplis = max(1, min(largeur, int(round((pct / 100) * largeur))))
+    couleurs = ["#58a6ff", palette["user"], palette["golem"], palette["ok"]]
+    morceaux = []
+    for i in range(largeur):
+        if i < remplis:
+            couleur = couleurs[min(len(couleurs) - 1, (i * len(couleurs)) // max(1, remplis))]
+            morceaux.append(f"[{couleur}]█[/]")
+        else:
+            morceaux.append(f"[{palette['gauge_empty']}]░[/]")
+    return f"[{palette['muted']}]contexte {pct}%[/] " + "".join(morceaux)
+
+
+def formater_ligne_action(vase: str, resultat: str, palette: dict[str, str]) -> str:
+    """Formate une ligne d'action d'outil pour la carte groupée, avec diff coloré si présent."""
+    from rich.markup import escape
+
+    extrait = resultat.strip()
+    if len(extrait) > _LIMITE_CARTE:
+        extrait = extrait[:_LIMITE_CARTE] + "…"
+
+    lignes = extrait.splitlines() or [""]
+    premiere = escape(lignes[0])
+    est_erreur = premiere.lower().startswith(("erreur", "échec", "refus"))
+    icone = f"[{palette['err']}]✗[/]" if est_erreur else f"[{palette['ok']}]✓[/]"
+    tete = f"{icone} [b][{palette['text']}]{escape(vase)}[/][/] [{palette['muted']}]{premiere}[/]"
+
+    if len(lignes) == 1:
+        return tete
+
+    suite = []
+    for ln in lignes[1:9]:
+        ech = escape(ln)
+        if ln.startswith("+") and not ln.startswith("+++"):
+            suite.append(f"    [{palette['ok']} on {palette['ok_bg']}]{ech}[/]")
+        elif ln.startswith("-") and not ln.startswith("---"):
+            suite.append(f"    [{palette['err']} on {palette['err_bg']}]{ech}[/]")
+        else:
+            suite.append(f"    [{palette['dim']}]{ech}[/]")
+    if len(lignes) > 9:
+        suite.append(f"    [{palette['dim']}]… (+{len(lignes) - 9} lignes)[/]")
+    return tete + "\n" + "\n".join(suite)
+
+
+def construire_carte_outils(
+    actions: list[dict],
+    duree_s: float,
+    palette: dict[str, str],
+):
+    """Construit la carte Rich groupée des outils exécutés durant un tour."""
+    from rich import box
+    from rich.panel import Panel
+    from rich.text import Text
+
+    nb = len(actions)
+    pluriel = "s" if nb > 1 else ""
+    titre = (
+        f"[b][{palette['golem']}]◆ {nb} action{pluriel} exécutée{pluriel}[/][/] "
+        f"[{palette['muted']}]· {duree_s:.1f}s[/]"
+    )
+    corps_lignes = [
+        formater_ligne_action(a["vase"], a["resultat"], palette)
+        for a in actions
+    ]
+    contenu = Text.from_markup("\n".join(corps_lignes))
+    return Panel(
+        contenu,
+        title=titre,
+        title_align="left",
+        box=box.ROUNDED,
+        border_style=palette["border"],
+        style=f"on {palette['panel']}",
+        padding=(0, 2),
+        expand=True,
+    )
 
 
 CSS = """
 Screen {
-    background: #14100c;
-    color: #e8dcc4;
+    background: #121215;
+    color: #e6e6ef;
+}
+
+#barre-haut {
+    dock: top;
+    height: 2;
+    background: #0c0c0f;
+    border-bottom: solid #2d2d3a;
+    padding: 0 2;
 }
 
 #en-tete {
-    dock: top;
-    height: 1;
-    background: #1e170f;
-    color: #c9a227;
-    border-bottom: solid #3a2e1a;
-    padding: 0 1;
+    width: 1fr;
+    color: #e6e6ef;
+    content-align: left middle;
+}
+
+#jauge {
+    width: auto;
+    color: #9090a3;
+    content-align: right middle;
 }
 
 #salon {
     border: none;
+    background: #121215;
+    padding: 1 3;
+    scrollbar-size: 1 1;
+    scrollbar-background: #121215;
+    scrollbar-background-hover: #121215;
+    scrollbar-background-active: #121215;
+    scrollbar-color: #2d2d3a;
+    scrollbar-color-hover: #bb9af7;
+    scrollbar-color-active: #bb9af7;
+}
+
+#zone-saisie {
+    height: auto;
+    max-height: 8;
+    margin: 0 2 0 2;
     padding: 0 1;
-    scrollbar-color: #3a2e1a $background;
+    background: #191920;
+    border: round #2d2d3a;
+}
+
+#zone-saisie:focus-within {
+    border: round #bb9af7;
+}
+
+#invite {
+    width: 3;
+    height: auto;
+    color: #ff8204;
+    text-style: bold;
+    padding: 0 0 0 1;
 }
 
 #saisie {
+    width: 1fr;
     height: auto;
-    max-height: 8;
-    border-top: solid #3a2e1a ;
-    background: #1a140d;
-    padding: 0 1;
+    min-height: 1;
+    max-height: 6;
+    border: none;
+    background: #191920;
+    color: #e6e6ef;
+    padding: 0;
 }
 
-#saisie:focus {
-    border-top: solid #c9a227 ;
+#pied {
+    dock: bottom;
+    height: 2;
+    background: #0c0c0f;
+    border-top: solid #2d2d3a;
+    padding: 0 2;
 }
 
 #etat {
-    dock: bottom;
-    height: 1;
-    background: #1e170f;
-    color: #8a7a55;
-    padding: 0 1;
+    width: 1fr;
+    color: #9090a3;
+    content-align: left middle;
 }
 
-.theme-clair Screen, Screen.theme-clair {
-    background: #faf6ec;
-    color: #2b2417;
+#raccourcis {
+    width: auto;
+    color: #656578;
+    content-align: right middle;
+}
+
+/* ── Thème clair (Ctrl+T) ─────────────────────────────────── */
+
+Screen.theme-clair {
+    background: #f7f7fa;
+    color: #181820;
+}
+
+Screen.theme-clair #barre-haut {
+    background: #ededf3;
+    border-bottom: solid #d6d6e4;
+}
+
+Screen.theme-clair #en-tete {
+    color: #181820;
+}
+
+Screen.theme-clair #jauge {
+    color: #5c5c70;
+}
+
+Screen.theme-clair #salon {
+    background: #f7f7fa;
+    scrollbar-background: #f7f7fa;
+    scrollbar-background-hover: #f7f7fa;
+    scrollbar-background-active: #f7f7fa;
+    scrollbar-color: #d6d6e4;
+    scrollbar-color-hover: #6d28d9;
+    scrollbar-color-active: #6d28d9;
+}
+
+Screen.theme-clair #zone-saisie {
+    background: #ffffff;
+    border: round #d6d6e4;
+}
+
+Screen.theme-clair #zone-saisie:focus-within {
+    border: round #6d28d9;
+}
+
+Screen.theme-clair #invite {
+    color: #d95f02;
+}
+
+Screen.theme-clair #saisie {
+    background: #ffffff;
+    color: #181820;
+}
+
+Screen.theme-clair #pied {
+    background: #ededf3;
+    border-top: solid #d6d6e4;
+}
+
+Screen.theme-clair #etat {
+    color: #5c5c70;
+}
+
+Screen.theme-clair #raccourcis {
+    color: #85859a;
 }
 """
 
 
-def discuter_tui(boucle: BoucleAgent, harnais, chemin_etat: Path,
-                 modele_nom: str = "") -> int:
+def discuter_tui(
+    boucle: BoucleAgent,
+    harnais,
+    chemin_etat: Path,
+    modele_nom: str = "",
+) -> int:
     """Ouvrir la conversation en écran plein cadre (Textual)."""
     if not TEXTUAL:
         raise ImportError("textual n'est pas installé")
     app = GolemConversation(
-        boucle, harnais,
-        Path(chemin_etat), modele_nom)
-    # La boucle écrit son journal dans l'app : c'est ce qui transforme
-    # « [tour 2]outil ecrire → … » en carte écran lisible.
+        boucle,
+        harnais,
+        Path(chemin_etat),
+        modele_nom,
+    )
     boucle._journal = app._journal
     app.run()
     return 0
 
 
 class GolemConversation(App):
-    """L'application Textual : un salon, une saisie, une barre d'état.
-
-    Chaque message de l'utilisateur est un tour complet de la boucle ; la
-    conversation continue dans le thread, le salon affiche les tours en
-    direct (réflexion, cartes d'outils, réponse rendue), et l'état est
-    persisté après chaque tour.
-    """
+    """L'application Textual Version 4 : dialogue épuré et carte outils groupée."""
 
     TITLE = "Golem"
 
@@ -185,8 +450,13 @@ class GolemConversation(App):
         Binding("ctrl+q", "quitter", "Quitter", priority=True),
     ]
 
-    def __init__(self, boucle: BoucleAgent, harnais,
-                 chemin_etat: Path, modele_nom: str) -> None:
+    def __init__(
+        self,
+        boucle: BoucleAgent,
+        harnais,
+        chemin_etat: Path,
+        modele_nom: str,
+    ) -> None:
         super().__init__()
         self.boucle = boucle
         self.harnais = harnais
@@ -194,25 +464,121 @@ class GolemConversation(App):
         self.modele_nom = modele_nom or "modèle simulé"
         self._occupe = False
         self._clair = False
+        self._actions_tour: list[dict] = []
+        self._debut_tour: float = 0.0
+        self._historique_salon: list[dict] = []
+        self._statut_courant: str = "prêt"
+        self._branche = detecter_branche_git(Path.cwd())
+        self._dossier = Path.cwd().name or str(Path.cwd())
+
+    def _palette(self) -> dict[str, str]:
+        return PALETTES["clair" if self._clair else "sombre"]
+
+    def _compter_outils(self) -> int:
+        try:
+            return len(self.boucle.outils.noms())
+        except Exception:
+            return 0
+
+    def _compter_memoires(self) -> int:
+        try:
+            etages = self.harnais.memoire._etages
+            return sum(len(v) for v in etages.values())
+        except Exception:
+            return 0
 
     # ── Composition de l'écran ──────────────────────────────────
 
     def compose(self) -> ComposeResult:
-        yield Static(self._texte_en_tete(), id="en-tete")
-        yield RichLog(id="salon", markup=True, wrap=True)
-        yield TextArea(
-            id="saisie", placeholder="Écris ta tâche ou ta question…",
-        )
-        yield Static("  prêt", id="etat")
+        with Horizontal(id="barre-haut"):
+            yield Static(self._texte_en_tete(), id="en-tete", markup=True)
+            yield Static(self._texte_jauge(), id="jauge", markup=True)
+        yield RichLog(id="salon", markup=True, wrap=True, highlight=False, min_width=0)
+        with Horizontal(id="zone-saisie"):
+            yield Static("❯", id="invite")
+            yield TextArea(
+                id="saisie",
+                placeholder="Pose une question ou confie une tâche…",
+            )
+        with Horizontal(id="pied"):
+            yield Static(self._texte_pied(), id="etat", markup=True)
+            yield Static(
+                "Ctrl+J ligne · Ctrl+T thème · Ctrl+Q quitter",
+                id="raccourcis",
+            )
 
     def on_mount(self) -> None:
-        salon = self.query_one("#salon", RichLog)
-        salon.write(
-            "[b]Golem[/b] est prêt. Pose ta question ou confie une tâche ; "
-            "Entrée pour envoyer.\n"
-        )
+        self._ajouter_entree({"type": "bienvenue"})
         self.query_one("#saisie", TextArea).focus()
-        self._maj_en_tete()
+        self._maj_chrome()
+
+    def _ajouter_entree(self, entree: dict) -> None:
+        self._historique_salon.append(entree)
+        self._rendre_entree(self.query_one("#salon", RichLog), entree)
+
+    def _reconstruire_salon(self) -> None:
+        salon = self.query_one("#salon", RichLog)
+        salon.clear()
+        for entree in self._historique_salon:
+            self._rendre_entree(salon, entree)
+
+    def _rendre_entree(self, salon: RichLog, entree: dict) -> None:
+        from rich.console import Group
+        from rich.markdown import Markdown
+        from rich.markup import escape
+        from rich.text import Text
+
+        p = self._palette()
+        kind = entree["type"]
+        if kind == "bienvenue":
+            salon.write(
+                f"[{p['golem']}][b]●[/b][/] [b][{p['text']}]Golem[/][/] "
+                f"[{p['text']}]est prêt.[/] "
+                f"[{p['muted']}]Pose ta question ou confie une tâche ; "
+                f"Entrée pour envoyer.[/]\n"
+            )
+        elif kind == "utilisateur":
+            salon.write(
+                f"\n[{p['user']}][b]❯[/b][/] "
+                f"[{p['text_user']}][b]{escape(entree['texte'])}[/b][/]\n"
+            )
+        elif kind == "outils":
+            salon.write(
+                construire_carte_outils(entree["actions"], entree["duree"], p)
+            )
+        elif kind == "note":
+            salon.write(f"[{p['dim']}]· {escape(entree['texte'])}[/]\n")
+        elif kind == "erreur":
+            salon.write(
+                f"\n[{p['err']}][b]✗ échec[/b][/] : "
+                f"[{p['text']}]{escape(entree['texte'])}[/]\n"
+            )
+        elif kind == "reponse":
+            reponse = entree["texte"]
+            est_simple = (
+                "\n" not in reponse
+                and not any(tok in reponse for tok in ("```", "**", "# ", "- ", "* "))
+            )
+            if est_simple:
+                salon.write(
+                    f"\n[{p['golem']}][b]●[/b][/] [{p['text']}]{escape(reponse)}[/]\n"
+                )
+            else:
+                en_tete = Text.from_markup(
+                    f"\n[{p['golem']}][b]● Golem[/b][/]"
+                )
+                salon.write(Group(en_tete, Markdown(reponse)))
+                salon.write("")
+        elif kind == "inacheve":
+            salon.write(
+                f"\n[{p['err']}][b]✗[/b] La course n'a pas abouti[/] "
+                f"[{p['muted']}]({entree['tours']} tours)[/]\n"
+            )
+            if entree.get("debordement"):
+                salon.write(
+                    f"[{p['muted']}]Le contexte était trop plein ; il a été réparé, "
+                    "tu peux relancer.[/]\n"
+                )
 
     # ── La conversation ─────────────────────────────────────────
 
@@ -224,17 +590,15 @@ class GolemConversation(App):
         if not texte:
             return
         zone.text = ""
-        salon = self.query_one("#salon", RichLog)
-        salon.write(f"[#c9a227][b]toi ›[/b][/]\n{texte}\n")
+        self._ajouter_entree({"type": "utilisateur", "texte": texte})
         self._occupe = True
+        self._actions_tour = []
+        self._debut_tour = time.monotonic()
         self._texte_etat("réfléchit…")
-                # En mode piloté (tests), les workers en fil sont refusés :
-        # le tour court alors dans le fil de l'application.
         if self.is_headless:
-            # Mode piloté (tests) : pas de worker en fil, le tour court ici.
             self._tourner(texte)
         else:
-            self.run_worker(self._tourner(texte), thread=True, exclusivee=True)
+            self.run_worker(self._tourner(texte), thread=True, exclusive=True)
 
     def _tourner(self, texte: str) -> None:
         """Le tour complet de la boucle, hors thread principal."""
@@ -250,31 +614,41 @@ class GolemConversation(App):
 
     def _clore_tour(self, rapport, erreur: str | None) -> None:
         self._occupe = False
-        salon = self.query_one("#salon", RichLog)
+        if self._actions_tour:
+            duree = max(0.1, time.monotonic() - self._debut_tour)
+            self._ajouter_entree({
+                "type": "outils",
+                "actions": list(self._actions_tour),
+                "duree": duree,
+            })
+            self._actions_tour = []
+
         if erreur is not None:
-            salon.write(f"[red]échec[/red] : {erreur}\n")
+            self._ajouter_entree({"type": "erreur", "texte": erreur})
+            self._texte_etat("échec")
         elif rapport is not None:
-            self._ecrire_rapport(salon, rapport)
-            chemin = self._persister()
-            self._texte_etat(f"état sauvegardé à {datetime.now():%H:%M} · {chemin.name}")
-        self._texte_etat("prêt")
+            self._ecrire_rapport(rapport)
+            self._persister()
+            self._texte_etat(f"prêt · {datetime.now():%H:%M}")
+        else:
+            self._texte_etat("prêt")
+
+        self._maj_chrome()
         self.query_one("#saisie", TextArea).focus()
 
-    def _ecrire_rapport(self, salon: RichLog, rapport) -> None:
-        """La réponse du golem, rendue ; les échecs, dits en clair."""
-        from rich.markdown import Markdown
-
+    def _ecrire_rapport(self, rapport) -> None:
+        """La réponse de Golem avec son rond violet, rendue proprement."""
         if rapport.termine:
-            salon.write("\n")
-            salon.write(Markdown(rapport.reponse or "(réponse vide)"))
-            salon.write("\n")
+            reponse = (rapport.reponse or "(réponse vide)").strip()
+            self._ajouter_entree({"type": "reponse", "texte": reponse})
         else:
-            salon.write(f"[red]la course n'a pas abouti[/red] ({rapport.tours} tours)\n")
-            if rapport.debordement:
-                salon.write("le contexte était trop plein ; il a été réparé, "
-                            "tu peux relancer\n")
+            self._ajouter_entree({
+                "type": "inacheve",
+                "tours": rapport.tours,
+                "debordement": bool(rapport.debordement),
+            })
 
-    # ── Le journal de la boucle, traduit en cartes d'écran ──────
+    # ── Le journal de la boucle, groupé en carte d'outils ───────
 
     def _emettre(self, fn, *args) -> None:
         """Renvoyer vers le fil de l'app, quel que soit le fil d'origine."""
@@ -286,37 +660,73 @@ class GolemConversation(App):
             self.call_from_thread(fn, *args)
 
     def _journal(self, ligne: str) -> None:
-        """Reçoit chaque ligne du journal de la boucle (même thread)."""
+        """Reçoit chaque ligne du journal de la boucle."""
         carte = analyser_journal(ligne)
-        if carte is None or carte["type"] == "reflexion":
+        if carte is None:
             return
         try:
-            self._emettre(self._ecrire_carte, carte)
+            self._emettre(self._traiter_evenement, carte)
         except Exception:
             pass  # l'app peut être fermée pendant un tour
 
-    def _ecrire_carte(self, carte: dict) -> None:
-        salon = self.query_one("#salon", RichLog)
+    def _traiter_evenement(self, carte: dict) -> None:
+        p = self._palette()
+        if carte["type"] == "reflexion":
+            self._texte_etat(f"réfléchit (tour {carte['tour']})…")
+            return
         if carte["type"] == "outil":
-            resultat = carte["resultat"]
-            if len(resultat) > _LIMITE_CARTE:
-                resultat = resultat[:_LIMITE_CARTE] + "…"
-            salon.write(
-                f"[#8a7a55]▸ {carte['vase']} · {resultat}[/]\n"
-            )
-        elif carte["type"] == "note":
-            salon.write(f"[dim]{carte['texte']}[/dim]\n")
+            self._actions_tour.append(carte)
+            nb = len(self._actions_tour)
+            self._texte_etat(f"{carte['vase']} en cours · {nb} action(s)")
+            self._maj_chrome()
+            return
+        if carte["type"] == "note":
+            self._ajouter_entree({"type": "note", "texte": carte["texte"]})
 
-    # ── État, persistance, thème ────────────────────────────────
+    # ── En-tête, jauge, pied de page, persistance, thème ────────
 
     def _texte_en_tete(self) -> str:
-        return f"◆ Golem {VERSION} · {self.modele_nom}"
+        p = self._palette()
+        nb_outils = self._compter_outils()
+        nb_mem = self._compter_memoires()
+        mot_mem = "mémoires" if nb_mem > 1 else "mémoire"
+        branche = f" ([{p['golem']}]{self._branche}[/])" if self._branche else ""
+        return (
+            f"[b][{p['text']}]GOLEM[/][/] [{p['golem']}]●[/] "
+            f"[{p['dim']}]{VERSION}[/] [{p['border']}]·[/] "
+            f"[{p['muted']}]{self._dossier}{branche}[/] [{p['border']}]·[/] "
+            f"[{p['sec']}]◆ {nb_outils} outils · {nb_mem} {mot_mem}[/]"
+        )
+
+    def _texte_jauge(self) -> str:
+        p = self._palette()
+        pct = calculer_pourcentage_contexte(self.boucle)
+        jauge = construire_jauge_contexte(pct, p)
+        if self._occupe:
+            etat = f"[{p['golem']}]◌ en cours[/]"
+        else:
+            etat = f"[{p['ok']}]● prêt[/]"
+        return f"{jauge}  {etat}"
+
+    def _texte_pied(self) -> str:
+        p = self._palette()
+        return (
+            f"[{p['badge_fg']} on {p['badge_bg']}] AGENT [/] "
+            f"[{p['muted']}]· {self.modele_nom} · {self._statut_courant} ·[/] "
+            f"[{p['user']}]❯ toi[/] [{p['dim']}]·[/] [{p['golem']}]● golem[/]"
+        )
+
+    def _maj_chrome(self) -> None:
+        self.query_one("#en-tete", Static).update(self._texte_en_tete())
+        self.query_one("#jauge", Static).update(self._texte_jauge())
+        self.query_one("#etat", Static).update(self._texte_pied())
 
     def _maj_en_tete(self) -> None:
-        self.query_one("#en-tete", Static).update(self._texte_en_tete())
+        self._maj_chrome()
 
     def _texte_etat(self, texte: str) -> None:
-        self.query_one("#etat", Static).update(f"  {texte}")
+        self._statut_courant = texte
+        self._maj_chrome()
 
     def _persister(self) -> Path:
         from runtime import etat_du_harnais
@@ -329,6 +739,8 @@ class GolemConversation(App):
     def action_theme(self) -> None:
         self._clair = not self._clair
         self.screen.toggle_class("theme-clair")
+        self._reconstruire_salon()
+        self._maj_chrome()
 
     def action_quitter(self) -> None:
         self.exit()

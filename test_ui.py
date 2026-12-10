@@ -14,9 +14,14 @@ from pathlib import Path
 
 from runtime import BoucleAgent, ModeleSimule
 from ui import (
+    PALETTES,
     TEXTUAL,
     analyser_journal,
+    calculer_pourcentage_contexte,
+    construire_carte_outils,
+    construire_jauge_contexte,
     etiquette_outil,
+    formater_ligne_action,
     texte_rapport,
 )
 
@@ -73,13 +78,50 @@ class TestRapport(unittest.TestCase):
         self.assertIn("relance", texte)
 
 
+class TestInterfaceVersion4(unittest.TestCase):
+    """Vérifie la jauge de contexte, la carte d'outils groupée et l'absence de régression."""
+
+    def test_jauge_contexte_bornee(self):
+        fausse_boucle = type("B", (), {
+            "seuil_debordement": 1000,
+            "_observations": ["x" * 300],
+            "prompt_constitution": lambda self: "y" * 200,
+        })()
+        self.assertEqual(calculer_pourcentage_contexte(fausse_boucle), 50)
+        jauge = construire_jauge_contexte(50, PALETTES["sombre"], largeur=10)
+        self.assertIn("contexte 50%", jauge)
+        self.assertIn("█", jauge)
+        self.assertIn("░", jauge)
+
+    def test_carte_outils_groupee_et_diff(self):
+        palette = PALETTES["sombre"]
+        ligne = formater_ligne_action("écriture", "ui.py\n- ancien\n+ nouveau", palette)
+        self.assertIn("écriture", ligne)
+        self.assertIn(palette["ok"], ligne)
+        self.assertIn(palette["err"], ligne)
+        panneau = construire_carte_outils(
+            [
+                {"vase": "lecture", "resultat": "ui.py (338 lignes)"},
+                {"vase": "écriture", "resultat": "ui.py\n- ancien\n+ nouveau"},
+            ],
+            1.4,
+            palette,
+        )
+        self.assertIn("2 actions exécutées", str(panneau.title))
+        self.assertIn("1.4s", str(panneau.title))
+
+    def test_worker_parametre_exclusive_sans_coquille(self):
+        source = (Path(__file__).parent / "ui.py").read_text(encoding="utf-8")
+        self.assertNotIn("exclusivee", source)
+        self.assertIn("exclusive=True", source)
+
+
 @unittest.skipUnless(TEXTUAL, "Textual absent : l'écran n'est pas testé")
 class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
-    """La conversation réelle, pilotée : envoyer, voir la réponse, persister."""
+    """La conversation réelle, pilotée : envoyer, voir la carte d'outils, la réponse et le thème."""
 
     async def test_discuter_affiche_la_reponse_puis_persiste(self):
         from golem import HarnaisKabbalistique, Inscription  # via golem.py
-        from runtime import EtatAgent
         from outils import construire_vases
         from ui import GolemConversation
 
@@ -92,8 +134,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
         boucle = BoucleAgent(
             harnais,
             simule,
-            construire_vases(dossier,
-            lambda: simule),
+            construire_vases(dossier, lambda: simule),
             journal=lambda ligne: None,
         )
         app = GolemConversation(boucle, harnais,
@@ -104,13 +145,59 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             app.action_envoyer()
             await pilot.pause()
             await pilot.wait_for_scheduled_animations()
-            # Le tour est fini : la réponse est dans le salon.
             for _ in range(20):
                 await pilot.pause()
                 if "bonjour, je suis" in self._salon(app):
                     break
-            self.assertIn("bonjour, je suis", self._salon(app))
+            salon = self._salon(app)
+            self.assertIn("❯ Bonjour ?", salon)
+            self.assertIn("● bonjour, je suis", salon)
             self.assertTrue((dossier / "etat.json").exists())
+
+    async def test_outils_groupes_et_bascule_theme(self):
+        from golem import HarnaisKabbalistique, Inscription
+        from outils import construire_vases
+        from ui import GolemConversation
+
+        dossier = Path(tempfile.mkdtemp(prefix="golem-ui-v4-"))
+        harnais = HarnaisKabbalistique(
+            Inscription(portee="test", permissions=["lire", "ecrire"],
+                        duree="le test", proprietaire="test"),
+        )
+        simule = ModeleSimule([
+            'OUTIL: ecrire {"chemin": "note.txt", "contenu": "bonjour"}',
+            "FIN: Le fichier note.txt est créé.",
+        ])
+        boucle = BoucleAgent(
+            harnais,
+            simule,
+            construire_vases(dossier, lambda: simule),
+            journal=lambda ligne: None,
+        )
+        app = GolemConversation(boucle, harnais,
+                                dossier / "etat.json", "gemini-4-neon-high")
+        boucle._journal = app._journal
+        async with app.run_test(size=(120, 36)) as pilot:
+            app.query_one("#saisie").load_text("Crée note.txt")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            for _ in range(20):
+                await pilot.pause()
+                if "Le fichier note.txt est créé." in self._salon(app):
+                    break
+            salon = self._salon(app)
+            self.assertIn("❯ Crée note.txt", salon)
+            self.assertIn("1 action exécutée", salon)
+            self.assertIn("écriture", salon)
+            self.assertIn("● Le fichier note.txt est créé.", salon)
+            # Bascule thème clair puis sombre
+            app.action_theme()
+            await pilot.pause()
+            self.assertTrue(app.screen.has_class("theme-clair"))
+            app.action_theme()
+            await pilot.pause()
+            self.assertFalse(app.screen.has_class("theme-clair"))
 
     @staticmethod
     def _texte(app, selector):
