@@ -206,6 +206,24 @@ class TestBoucleAgent(unittest.TestCase):
         self.assertEqual(rapport.lettre, "אמת")
         self.assertTrue(rapport.colle)
 
+    def test_un_message_apres_une_fin_connaît_le_travail_fait(self):
+        """11/12, course réelle : la deuxième prière ne recevait ni la
+        tâche précédente ni la réponse du golem ; Yohan écrivait « alors ? »
+        et obtenait « je n'ai pas encore reçu de tâche ». Le fil est tenu
+        d'un tour au suivant."""
+        harnais = _harnais()
+        modele = ModeleSimule([
+            'OUTIL: ecrire {"chemin": "a.txt", "contenu": "graine"}',
+            "FIN: la note est écrite",
+            "FIN: oui, c'est fait",
+        ])
+        boucle = BoucleAgent(harnais, modele, self.outils, journal=None)
+        boucle.tourner("Écris a.txt, puis clos.")
+        boucle.tourner("Alors ?")
+        contenu = [str(m.get("content", "")) for m in modele.prieres[-1]]
+        self.assertTrue(any("Écris" in t for t in contenu))
+        self.assertTrue(any("note est écrite" in t for t in contenu))
+
     def test_un_outil_qui_n_existe_pas_le_dit(self):
         """11/12, course réelle : le modèle a demandé « lister » ; rendu
         « permission refusée », le message mentait. L'observation nomme

@@ -982,7 +982,14 @@ class BoucleAgent:
         self._sur_delta = sur_delta
         self.capteur = capteur if capteur is not None else Capteur()
         self._observations: list[str] = []
-        self._debordements = 0  # les débordements absorbés par un tikkun
+        self._debordements: int = 0
+        # Le fil de ce qui est déjà dit et fait, d'un tour à l'autre :
+        # un message envoyé après une FIN suit le travail, il ne frappe
+        # pas un mur. Il est borné, pour que le vessel ne se remplisse
+        # de souvenirs morts.
+        self._fil: list[dict] = []
+        self._tache_courante: Optional[str] = None
+        self.LIMITE_FIL: int = 24  # douze échanges, user puis assistant
 
     def brancher(
         self,
@@ -1059,10 +1066,13 @@ class BoucleAgent:
         if golem.statut == StatutGolem.FORME:
             golem.activer()  # la mission est le Nom qui active le golem
 
-        messages: list[dict] = [
-            {"role": "system", "content": self.prompt_constitution()},
-            {"role": "user", "content": tache},
-        ]
+        self._observations = []  # un tour se juge sur ses preuves propres
+        self._tache_courante = tache
+        messages: list[dict] = (
+            [{"role": "system", "content": self.prompt_constitution()}]
+            + list(self._fil)
+            + [{"role": "user", "content": tache}]
+        )
         for tour in range(1, self.max_tours + 1):
             self._journaler(f"[tour {tour}] demande au modèle")
             try:
@@ -1144,10 +1154,19 @@ class BoucleAgent:
         verdict = self.capteur.verifier(texte, self._observations)
         if verdict.tenu:
             self._journaler(f"[tour {tour}] fin acceptée")
+            self._garder(self._tache_courante or "", texte)
             return self._rapport(termine=True, reponse=texte, tours=tour)
         motifs = " ; ".join(verdict.motifs)
         self._journaler(f"[tour {tour}] la fin est refusée : {motifs}")
         return self._echouer(tour, f"capteur : {motifs}", "yesod")
+
+    def _garder(self, t: str, reponse: str) -> None:
+        """Garder un échange fini dans le fil, borné à douze."""
+        if not t or not reponse:
+            return
+        self._fil.append({"role": "user", "content": t})
+        self._fil.append({"role": "assistant", "content": reponse})
+        del self._fil[: max(0, len(self._fil) - self.LIMITE_FIL)]
 
     def tikkun_du_vessel(self) -> None:
         """Le tikkun complet (niveau 6) : le vessel ET le mochin se réparent.
