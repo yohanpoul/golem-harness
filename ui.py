@@ -146,7 +146,8 @@ def analyser_journal(ligne: str) -> dict | None:
         return {
             "type": "outil",
             "tour": int(tour),
-            "vase": etiquette_outil(match.group(1)),
+            "nom": match.group(1),          # le nom du vase, en clair
+            "vase": etiquette_outil(match.group(1)),   # ce que le client voit
             "resultat": match.group(2),
         }
     if reste.startswith("contexte étendu"):

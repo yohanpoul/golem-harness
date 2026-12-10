@@ -905,6 +905,19 @@ class Capteur:
         return Verdict(tenu=not motifs, motifs=motifs)
 
 
+def _enchainer(*ecouteurs):
+    """Un seul écouteur à partir de plusieurs : tous, dans l'ordre."""
+    actifs = [e for e in ecouteurs if e is not None]
+    if not actifs:
+        return None
+
+    def appeler(texte):
+        for ecouteur in actifs:
+            ecouteur(texte)
+
+    return appeler
+
+
 class BoucleAgent:
     """La boucle d'agent : le point où le noyau devient un harnais vivant.
 
@@ -949,6 +962,23 @@ class BoucleAgent:
         self.capteur = capteur if capteur is not None else Capteur()
         self._observations: list[str] = []
         self._debordements = 0  # les débordements absorbés par un tikkun
+
+    def brancher(
+        self,
+        journal: Optional[Callable[[str], None]] = None,
+        sur_delta: Optional[Callable[[str], None]] = None,
+    ) -> None:
+        """Brancher un écouteur sur la course en cours.
+
+        C'est la porte par laquelle un client conduit le golem (`acp.py`) : il
+        reçoit chaque ligne du journal et chaque fragment du modèle. Brancher
+        n'ôte rien : l'écouteur déjà là continue d'être appelé, dans l'ordre.
+        """
+        if journal is not None:
+            self._journal = _enchainer(self._journal, journal)
+        if sur_delta is not None:
+            self._sur_delta = _enchainer(self._sur_delta, sur_delta)
+
 
     def _prier_modele(self, messages: list[dict]) -> str:
         """Appelle `modele.prier`, en lui passant `sur_delta` s'il le supporte."""

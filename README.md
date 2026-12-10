@@ -343,15 +343,43 @@ porte) puis la V2 (`golem serve`, l'ACP).
 2. **Le journal parle la langue du client** : `runtime.py` écrit « demande au
    modèle », « outil écrire : … », « fin acceptée », « contexte étendu » ;
    `ui.analyser_journal` lit ces mêmes mots. **Fait.**
-3. **`golem serve` : le protocole client-agent (ACP)**. À faire. Golem devient
-   pilotable par un client quelconque (Zed, le bouton Golem, Orca) ; c'est ce
-   que Hermès Agent n'a pas.
+3. **`golem serve` : le protocole client-agent (ACP)**. **Fait le 10/12**
+   (`acp.py`, quatorze tests). Golem devient pilotable par n'importe quel
+   client (Zed, le bouton de Studio, Orca) ; c'est ce que Hermès Agent n'a pas.
+   Trois choses ne le sont pas encore, et sont dites : le client n'est pas
+   consulté avant un geste, l'annulation agit entre deux tours, une image est
+   nommée plutôt que lue.
 4. **Le bac à sable de `executer`**. À faire : une commande part dans un dossier
    déclaré, avec ce qui y est lu et écrit. C'est ce qui rend l'agent vraiment
    autonome.
 
-**Le sceau de la V1** : une course réelle tenue sur l'abonnement Google, puis
-le tag `v1.0`.
+### Conduire Golem par un client
+
+`golem.py serve` ouvre le canal du protocole client-agent. Le client écrit une
+demande JSON-RPC par ligne ; Golem répond, envoie les fragments du modèle au
+fil de l'eau, annonce chaque outil, puis rend la fin du tour.
+
+```console
+$ printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize"}' \
+    '{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/tmp/client"}}' \
+    '{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"session-1","prompt":[{"type":"text","text":"écris un mot dans un fichier"}]}}' \
+  | python3 golem.py serve
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"Golem"},…}}
+{"jsonrpc":"2.0","id":2,"result":{"sessionId":"session-1"}}
+{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk",…}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","kind":"edit",…}}}
+{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","maturation":"niveau 1/5 · mémoire des faits"}}
+```
+
+Trois choix sont posés et dits : chaque session a son dossier et son état
+(`etat.json`), donc deux clients ne se mélangent pas ; la course tourne dans un
+fil, si bien qu'un `session/cancel` envoyé pendant qu'elle tourne l'arrête au
+tour prochain ; stdout est le canal du client et **les diagnostics vont à stderr**,
+pour qu'un terminal reste lisible.
+
+**Le sceau** : une course réelle tenue sur l'abonnement Google, puis le tag
+`v2.0`.
 
 ### Les portes (voies d'uso
 

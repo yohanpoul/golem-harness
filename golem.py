@@ -627,6 +627,51 @@ def _mettre_a_jour(dossier: Path, inscription: Inscription) -> int:
     return 0 if ok else 1
 
 
+def servir(args: argparse.Namespace, dossier: Path,
+          coffre: Path | None = None) -> int:
+    """Ouvrir le harnais à UN CLIENT : `golem serve`, le protocole ACP.
+
+    Le golem cesse d'être un programme qu'on parle : il devient un service que
+    d'autres programmes conduisent (Zed, le bouton Golem, Orca). stdout est le
+    canal du client, si bien que tout diagnostic part à stderr.
+
+    Chaque session monte sa propre boucle : son modèle, ses vases, son capteur,
+    son état. `session/new` avec un dossier pose le dossier dédié au passage
+    (plug and play) et reprend l'état s'il existe (`loadSession`).
+    """
+    import acp
+
+    if args.modele is None:
+        # Un fournisseur nommé est une promesse : on l'honore ou on l'erreur.
+        args.modele = ("api" if args.fournisseur or _secret_present(args)
+                       else "simule")
+
+    def diagnostic(texte: str) -> None:
+        sys.stderr.write(texte.replace("\n", " ") + "\n")
+
+    def construire(cible: Path) -> "BoucleAgent":
+        inscription = constitution_par_defaut(args)
+        installer(cible, inscription)
+        chemin_etat = cible / "etat.json"
+        etat = EtatAgent.charger(chemin_etat)
+        harnais = (restaurer_harnais(etat) if etat is not None else
+                   HarnaisKabbalistique(
+                       inscription, source=args.source, kavanah=args.kavanah))
+        modele = construire_modele(args)
+        return BoucleAgent(
+            harnais,
+            modele,
+            construire_vases(cible, lambda: modele, coffre=coffre),
+            max_tours=args.max_tours,
+            capteur=Capteur(cible),
+            seuil_debordement=args.seuil_debordement,
+        )
+
+    diagnostic(f"[client] Golem {VERSION}, protocole client-agent ; "
+               "Ctrl-D ferme le canal.")
+    return acp.servir(construire, diagnostic=diagnostic)
+
+
 def principal(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="golem",
@@ -678,6 +723,9 @@ def principal(argv: list[str] | None = None) -> int:
                              "détecté en remontant depuis le dossier du golem "
                              "(le coffre se reconnaît à brain/memoire/ et "
                              "AGENTS.md).")
+    parser.add_argument("--serve", dest="serve", action="store_true",
+                        help="ouvrir le harnais à un client : le protocole "
+                             "client-agent sur l'entrée standard (golem serve)")
     parser.add_argument("--chat", action="store_true",
                         help="discuter avec le golem : un message par tour de "
                              "la boucle, l'état persisté entre les messages "
@@ -724,6 +772,11 @@ def principal(argv: list[str] | None = None) -> int:
             args.base_url = cfg["base_url"]
     coffre = (Path(args.coffre).expanduser() if args.coffre
               else _coffre_auto(DATA))
+    # `golem serve` ouvre le canal d'un client : stdout lui appartient, donc
+    # rien de ce fichier n'y écrit avant ce point.
+    if getattr(args, "serve", False) or (argv and "serve" in argv):
+        return servir(args, dossier_course, coffre)
+
     if coffre is not None:
         print(f"[coffre] la source du golem : {coffre}")
 
@@ -772,7 +825,7 @@ def principal(argv: list[str] | None = None) -> int:
         harnais = restaurer_harnais(etat)
         print(f"[état] course reprise de {chemin_etat} : "
               f"{lexique.niveau(etat.ame)}, "
-              f"{len(etat.tikkuns)} réaration(s), "
+              f"{len(etat.tikkuns)} réparation(s), "
               f"{len(etat.livre)} ligne(s)")
     else:
         harnais = HarnaisKabbalistique(
@@ -823,4 +876,4 @@ def principal(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(principal())
+    sys.exit(principal(sys.argv[1:]))

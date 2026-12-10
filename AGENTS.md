@@ -88,8 +88,11 @@ Versions : V1 puis V2, pas de V1.1 (Yohan, 11/12/2026).
 
 ## Ce qui vient ensuite
 
-- **V2 (en cours)** : `golem serve` (l'ACP) pour piloter le golem depus
-  Zed ou tout client standard ; bac à sande d'`executer`; Orca
-  comme porte gratuit ; tous les mots visibles traduits en langage courant.
-- **V3** : plugins, quand unbesoinconcret se fera jour.
-- **Le fond** : étendre la maturation, niveaux par niveaux, jusqu'à V1.
+- **V2 (en cours)** : `golem serve`, le protocole client-agent, **fait le 10 décembre 2026**
+  (`acp.py`, quatorze tests) : un client quelconque pilote le golem ; fragments,
+  appels d'outils et fin de tour passent sur son canal, en langage courant.
+  Reste : consulter le client avant un geste (`session/request_permission`), le
+  bac à sable d'`executer`, Orca comme porte gratuite.
+- **V3** : plugins, quand un besoin concret se fera jour ; lire les images
+  reçues ; étendre la maturation niveau par niveau, jusqu'à la V100.
+- **Le fond demeure** : la Kabbale est un puits sans fin.
