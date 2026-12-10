@@ -44,6 +44,8 @@ except ImportError:  # pas de Textual : le REPL sobre prend le relais
     TEXTUAL = False
 
 from runtime import BoucleAgent, ModeleError
+import commandes as _cmd
+import providers as _providers
 
 VERSION = "v1.0"
 
@@ -448,6 +450,7 @@ def discuter_tui(
     chemin_etat: Path,
     modele_nom: str = "",
     sur_update: Optional[Callable[[], tuple[bool, str]]] = None,
+    fournisseur_id: str = "",
 ) -> int:
     """Ouvrir la conversation en écran plein cadre (Textual)."""
     if not TEXTUAL:
@@ -458,6 +461,7 @@ def discuter_tui(
         Path(chemin_etat),
         modele_nom,
         sur_update=sur_update,
+        fournisseur_id=fournisseur_id,
     )
     boucle._journal = app._journal
     boucle._sur_delta = app._sur_delta
@@ -491,20 +495,25 @@ class GolemConversation(App):
         chemin_etat: Path,
         modele_nom: str,
         sur_update: Optional[Callable[[], tuple[bool, str]]] = None,
+        fournisseur_id: str = "",
     ) -> None:
         super().__init__()
         self.boucle = boucle
         self.harnais = harnais
         self.chemin_etat = chemin_etat
         self.modele_nom = modele_nom or "modèle simulé"
+        self.fournisseur_id = fournisseur_id or ""
         self._sur_update = sur_update
         self._relancer_apres_sortie = False
         self._occupe = False
         self._clair = False
+        self._horodatage = False
         self._actions_tour: list[dict] = []
         self._debut_tour: float = 0.0
         self._tampon_flux: str = ""
         self._historique_salon: list[dict] = []
+        self._dernier_prompt: str = ""
+        self._derniere_reponse: str = ""
         self._statut_courant: str = "prêt"
         self._branche = detecter_branche_git(Path.cwd())
         self._dossier = Path.cwd().name or str(Path.cwd())
@@ -542,7 +551,7 @@ class GolemConversation(App):
         with Horizontal(id="pied"):
             yield Static(self._texte_pied(), id="etat", markup=True)
             yield Static(
-                "Ctrl+J ligne · Ctrl+T thème · Ctrl+Q quitter",
+                "/help · Ctrl+T thème · Ctrl+Q quitter",
                 id="raccourcis",
             )
 
@@ -561,8 +570,10 @@ class GolemConversation(App):
                 pass
 
     def _ajouter_entree(self, entree: dict) -> None:
-        self._historique_salon.append(entree)
-        self._rendre_entree(self.query_one("#salon", RichLog), entree)
+        entree_datee = dict(entree)
+        entree_datee.setdefault("heure", datetime.now().strftime("%H:%M"))
+        self._historique_salon.append(entree_datee)
+        self._rendre_entree(self.query_one("#salon", RichLog), entree_datee)
 
     def _reconstruire_salon(self) -> None:
         salon = self.query_one("#salon", RichLog)
@@ -578,17 +589,25 @@ class GolemConversation(App):
 
         p = self._palette()
         kind = entree["type"]
+        prefixe_heure = (
+            f"[{p['dim']}][{entree.get('heure', '')}][/] "
+            if self._horodatage and entree.get("heure")
+            else ""
+        )
         if kind == "bienvenue":
             salon.write(
                 f"[{p['golem']}][b]●[/b][/] [b][{p['text']}]Golem[/][/] "
                 f"[{p['text']}]est prêt.[/] "
-                f"[{p['muted']}]Pose ta question, confie une tâche, ou tape « golem update » pour mettre à jour.[/]\n"
+                f"[{p['muted']}]Pose ta question, tape /help pour les commandes ou « golem update ».[/]\n"
             )
         elif kind == "utilisateur":
             salon.write(
-                f"\n[{p['user']}][b]❯[/b][/] "
+                f"\n{prefixe_heure}[{p['user']}][b]❯[/b][/] "
                 f"[{p['text_user']}][b]{escape(entree['texte'])}[/b][/]\n"
             )
+        elif kind == "info":
+            salon.write(Markdown(entree["texte"]))
+            salon.write("")
         elif kind == "outils":
             salon.write(
                 construire_carte_outils(entree["actions"], entree["duree"], p)
@@ -608,11 +627,11 @@ class GolemConversation(App):
             )
             if est_simple:
                 salon.write(
-                    f"\n[{p['golem']}][b]●[/b][/] [{p['text']}]{escape(reponse)}[/]\n"
+                    f"\n{prefixe_heure}[{p['golem']}][b]●[/b][/] [{p['text']}]{escape(reponse)}[/]\n"
                 )
             else:
                 en_tete = Text.from_markup(
-                    f"\n[{p['golem']}][b]● Golem[/b][/]"
+                    f"\n{prefixe_heure}[{p['golem']}][b]● Golem[/b][/]"
                 )
                 salon.write(Group(en_tete, Markdown(reponse)))
                 salon.write("")
@@ -643,9 +662,14 @@ class GolemConversation(App):
             return
         zone.text = ""
         self._ajouter_entree({"type": "utilisateur", "texte": texte})
-        if est_commande_update(texte):
-            self._lancer_mise_a_jour()
+        analyse = _cmd.analyser_commande_slash(texte)
+        if analyse is not None:
+            self._executer_commande_slash(analyse[0], analyse[1])
             return
+        self._envoyer_prompt(texte)
+
+    def _envoyer_prompt(self, texte: str) -> None:
+        self._dernier_prompt = texte
         self._occupe = True
         self._actions_tour = []
         self._tampon_flux = ""
@@ -660,6 +684,246 @@ class GolemConversation(App):
                 thread=True,
                 exclusive=True,
             )
+
+    def _executer_commande_slash(self, nom: str, args: str) -> None:
+        """Exécute les commandes slash basiques (inspirées d'Hermes Agent)."""
+        if nom == "update":
+            self._lancer_mise_a_jour()
+            return
+        if nom == "help":
+            self._ajouter_entree({"type": "info", "texte": _cmd.texte_aide()})
+            return
+        if nom == "quit":
+            try:
+                self._persister()
+            except Exception:
+                pass
+            self.exit()
+            return
+        if nom == "clear":
+            self._historique_salon = []
+            self._actions_tour = []
+            self._tampon_flux = ""
+            self._masquer_flux()
+            if isinstance(getattr(self.boucle, "_observations", None), list):
+                self.boucle._observations.clear()
+            if hasattr(self.boucle.modele, "fermer"):
+                try:
+                    self.boucle.modele.fermer()
+                except Exception:
+                    pass
+            self.query_one("#salon", RichLog).clear()
+            self._ajouter_entree({"type": "bienvenue"})
+            self._texte_etat("session remise à neuf")
+            return
+        if nom == "theme":
+            cible = args.strip().lower()
+            if cible in {"clair", "light"}:
+                self._clair = True
+                self.screen.add_class("theme-clair")
+            elif cible in {"sombre", "dark"}:
+                self._clair = False
+                self.screen.remove_class("theme-clair")
+            else:
+                self._clair = not self._clair
+                self.screen.toggle_class("theme-clair")
+            self._reconstruire_salon()
+            self._maj_chrome()
+            return
+        if nom == "timestamps":
+            self._horodatage = not self._horodatage
+            self._reconstruire_salon()
+            etat = "affichée" if self._horodatage else "masquée"
+            self._ajouter_entree({"type": "note", "texte": f"heure des messages {etat}"})
+            return
+        if nom == "status":
+            pct = calculer_pourcentage_contexte(self.boucle)
+            nb_outils = self._compter_outils()
+            nb_mem = self._compter_memoires()
+            fournisseur = self.fournisseur_id or "auto"
+            branche = self._branche or "hors dépôt Git"
+            self._ajouter_entree({
+                "type": "info",
+                "texte": (
+                    f"**État de Golem ({VERSION})**\n"
+                    f"- **Modèle :** `{self.modele_nom}` (fournisseur : `{fournisseur}`)\n"
+                    f"- **Dossier :** `{self._dossier}` (branche : `{branche}`)\n"
+                    f"- **Contexte :** {pct}% utilisé\n"
+                    f"- **Outils actifs :** {nb_outils} · **Souvenirs en mémoire :** {nb_mem}\n"
+                    f"- **Sauvegarde :** `{self.chemin_etat.name}`"
+                ),
+            })
+            return
+        if nom == "context":
+            pct = calculer_pourcentage_contexte(self.boucle)
+            seuil = getattr(self.boucle, "seuil_debordement", 20000)
+            obs = getattr(self.boucle, "_observations", []) or []
+            taille_obs = sum(len(str(o)) for o in obs)
+            try:
+                taille_sys = len(self.boucle.prompt_constitution())
+            except Exception:
+                taille_sys = 0
+            self._ajouter_entree({
+                "type": "info",
+                "texte": (
+                    f"**Contexte ({pct}% utilisé)**\n"
+                    f"- Base système : {taille_sys} caractères\n"
+                    f"- Observations d'outils ({len(obs)}) : {taille_obs} caractères\n"
+                    f"- Capacité courante : {seuil} caractères (tape `/compress` pour alléger)"
+                ),
+            })
+            return
+        if nom == "compress":
+            avant, apres = _cmd.compacter_observations(self.boucle, garder=3)
+            self._maj_chrome()
+            self._ajouter_entree({
+                "type": "note",
+                "texte": f"contexte compacté : {avant} → {apres} observation(s) conservée(s)",
+            })
+            return
+        if nom == "tools":
+            noms = []
+            try:
+                noms = self.boucle.outils.noms()
+            except Exception:
+                pass
+            lignes = ["**Outils actifs de Golem**"]
+            for n in noms:
+                lignes.append(f"- **{etiquette_outil(n)}** (`{n}`)")
+            self._ajouter_entree({"type": "info", "texte": "\n".join(lignes)})
+            return
+        if nom == "memory":
+            lignes = ["**Mémoire enregistrée**"]
+            total = 0
+            try:
+                for etage, entrees in self.harnais.memoire._etages.items():
+                    for item in entrees:
+                        total += 1
+                        lignes.append(f"- {item}")
+            except Exception:
+                pass
+            if total == 0:
+                lignes.append("Aucun souvenir enregistré pour le moment.")
+            lignes.append(f"\nFichier : `{self.chemin_etat.parent / 'memoire' / 'MEMORY.md'}`")
+            self._ajouter_entree({"type": "info", "texte": "\n".join(lignes)})
+            return
+        if nom == "diff":
+            self._ajouter_entree({"type": "info", "texte": _cmd.lire_diff_git(Path.cwd())})
+            return
+        if nom == "version":
+            self._ajouter_entree({
+                "type": "note",
+                "texte": f"Golem {VERSION} · interface Version 4",
+            })
+            return
+        if nom == "history":
+            echanges = [
+                e for e in self._historique_salon
+                if e.get("type") in {"utilisateur", "reponse"}
+                and not str(e.get("texte", "")).startswith("/")
+            ]
+            if not echanges:
+                self._ajouter_entree({"type": "note", "texte": "aucun échange dans cette session"})
+                return
+            lignes = ["**Historique de la session**"]
+            for i, e in enumerate(echanges, 1):
+                qui = "Toi" if e["type"] == "utilisateur" else "Golem"
+                extrait = str(e.get("texte", "")).replace("\n", " ")[:110]
+                lignes.append(f"{i}. **{qui}** : {extrait}")
+            self._ajouter_entree({"type": "info", "texte": "\n".join(lignes)})
+            return
+        if nom == "retry":
+            if not self._dernier_prompt:
+                self._ajouter_entree({"type": "note", "texte": "aucun message précédent à relancer"})
+                return
+            self._envoyer_prompt(self._dernier_prompt)
+            return
+        if nom == "undo":
+            # Retire la commande /undo elle-même puis le dernier échange utilisateur/réponse
+            if self._historique_salon and self._historique_salon[-1].get("type") == "utilisateur":
+                self._historique_salon.pop()
+            dernier_txt = ""
+            while self._historique_salon:
+                e = self._historique_salon.pop()
+                if e.get("type") == "utilisateur" and not str(e.get("texte", "")).startswith("/"):
+                    dernier_txt = str(e.get("texte", ""))
+                    break
+            self._reconstruire_salon()
+            if dernier_txt:
+                self.query_one("#saisie", TextArea).load_text(dernier_txt)
+                self._ajouter_entree({"type": "note", "texte": "dernier échange annulé, texte replacé dans la saisie"})
+            else:
+                self._ajouter_entree({"type": "note", "texte": "rien à annuler"})
+            return
+        if nom == "copy":
+            if not self._derniere_reponse:
+                self._ajouter_entree({"type": "note", "texte": "aucune réponse à copier"})
+                return
+            ok, msg = _cmd.copier_presse_papiers(self._derniere_reponse)
+            self._ajouter_entree({"type": "note" if ok else "erreur", "texte": msg})
+            return
+        if nom == "save":
+            chemin = _cmd.exporter_conversation(
+                self._historique_salon, self.chemin_etat.parent, args
+            )
+            self._ajouter_entree({"type": "note", "texte": f"conversation exportée dans {chemin}"})
+            return
+        if nom == "modele":
+            if not args:
+                fournisseurs = ", ".join(f"`{n}`" for n in _providers.noms())
+                modeles_agy = _cmd.lister_modeles_agy()
+                exemples = (
+                    ", ".join(f"`{m}`" for m in modeles_agy[:8])
+                    if modeles_agy
+                    else "`gemini-4-neon-high`, `gemini-4-neon-low`, `google-ai-studio:gemini-2.5-flash`, `openrouter:openai/gpt-4o`"
+                )
+                self._ajouter_entree({
+                    "type": "info",
+                    "texte": (
+                        f"**Modèle actif :** `{self.modele_nom}` "
+                        f"(fournisseur : `{self.fournisseur_id or 'auto'}`)\n\n"
+                        f"- **Fournisseurs :** {fournisseurs}\n"
+                        f"- **Exemples :** {exemples}\n"
+                        f"- **Usage :** `/modele gemini-4-neon-low` ou `/modele openrouter:openai/gpt-4o`"
+                    ),
+                })
+                return
+            try:
+                nouveau_modele, nom_m, fourn_id = _cmd.construire_nouveau_modele(
+                    args, self.fournisseur_id
+                )
+            except ModeleError as exc:
+                self._ajouter_entree({"type": "erreur", "texte": str(exc)})
+                return
+            ancien = self.boucle.modele
+            if hasattr(ancien, "fermer"):
+                try:
+                    ancien.fermer()
+                except Exception:
+                    pass
+            self.boucle.modele = nouveau_modele
+            self.modele_nom = nom_m
+            self.fournisseur_id = fourn_id
+            if not self.is_headless and hasattr(nouveau_modele, "prechauffer"):
+                self.run_worker(nouveau_modele.prechauffer, thread=True)
+            self._maj_chrome()
+            self._ajouter_entree({
+                "type": "note",
+                "texte": f"modèle basculé sur {nom_m} ({fourn_id})",
+            })
+            return
+
+        # Commande slash inconnue : ne pas l'envoyer par erreur à l'IA
+        suggestions = _cmd.suggerer_commandes(nom)
+        conseil = (
+            f" Tu voulais dire : {', '.join('/' + s for s in suggestions)} ?"
+            if suggestions
+            else " Tape /help pour voir la liste."
+        )
+        self._ajouter_entree({
+            "type": "erreur",
+            "texte": f"commande inconnue : /{nom}.{conseil}",
+        })
 
     def _lancer_mise_a_jour(self) -> None:
         """Exécute la mise à jour depuis la conversation sans appeler le modèle IA."""
@@ -791,6 +1055,7 @@ class GolemConversation(App):
         """La réponse de Golem avec son rond violet, rendue proprement."""
         if rapport.termine:
             reponse = (rapport.reponse or "(réponse vide)").strip()
+            self._derniere_reponse = reponse
             self._ajouter_entree({"type": "reponse", "texte": reponse})
         else:
             self._ajouter_entree({

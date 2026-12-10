@@ -377,6 +377,7 @@ def _ouvrir_conversation(
     chemin_etat: Path,
     modele_nom: str,
     sur_update=None,
+    fournisseur_id: str = "",
 ) -> int:
     """La conversation, à la hauteur des grands harnais.
 
@@ -389,7 +390,12 @@ def _ouvrir_conversation(
     except ImportError:
         return _discuter(boucle, harnais, chemin_etat, sur_update=sur_update)
     return discuter_tui(
-        boucle, harnais, chemin_etat, modele_nom, sur_update=sur_update
+        boucle,
+        harnais,
+        chemin_etat,
+        modele_nom,
+        sur_update=sur_update,
+        fournisseur_id=fournisseur_id,
     )
 
 
@@ -779,6 +785,7 @@ def principal(argv: list[str] | None = None) -> int:
                 sur_update=lambda: executer_mise_a_jour(
                     dossier_course, inscription_courante
                 ),
+                fournisseur_id=args.fournisseur or ("simule" if args.modele == "simule" else ""),
             )
         rapport = boucle.tourner(args.tache)
     except ModeleError as exc:

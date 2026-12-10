@@ -373,6 +373,89 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(flux.styles.display, "none")
 
+    async def test_commandes_slash_hermes_dans_conversation(self):
+        from golem import HarnaisKabbalistique, Inscription
+        from outils import construire_vases
+        from ui import GolemConversation
+
+        dossier = Path(tempfile.mkdtemp(prefix="golem-ui-slash-"))
+        harnais = HarnaisKabbalistique(
+            Inscription(portee="test", permissions=["lire", "ecrire"],
+                        duree="le test", proprietaire="test"),
+        )
+        simule = ModeleSimule(["FIN: Première réponse.", "FIN: Réponse relancée."])
+        boucle = BoucleAgent(
+            harnais, simule, construire_vases(dossier, lambda: simule),
+            journal=lambda ligne: None,
+        )
+        boucle._observations = ["o1", "o2", "o3", "o4", "o5"]
+        app = GolemConversation(
+            boucle, harnais, dossier / "etat.json", "gemini-4-neon-high",
+            fournisseur_id="antigravity-cli",
+        )
+        async with app.run_test(size=(110, 34)) as pilot:
+            # 1. /help, /status, /tools, /memory, /context, /compress
+            for cmd in ("/help", "/status", "/tools", "/memory", "/context", "/compress", "/timestamps"):
+                app.query_one("#saisie").load_text(cmd)
+                await pilot.pause()
+                app.action_envoyer()
+                await pilot.pause()
+
+            salon = self._salon(app)
+            self.assertIn("Commandes disponibles", salon)
+            self.assertIn("État de Golem", salon)
+            self.assertIn("Outils actifs de Golem", salon)
+            self.assertIn("Mémoire enregistrée", salon)
+            self.assertEqual(len(boucle._observations), 3)
+            self.assertTrue(app._horodatage)
+
+            # 2. Message réel + /history + /save + /retry + /undo
+            app.query_one("#saisie").load_text("Salut !")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause(0.1)
+            self.assertIn("Première réponse.", self._salon(app))
+
+            app.query_one("#saisie").load_text("/save conv.md")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertTrue((dossier / "conv.md").is_file())
+            self.assertIn("Première réponse.", (dossier / "conv.md").read_text(encoding="utf-8"))
+
+            app.query_one("#saisie").load_text("/retry")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause(0.1)
+            self.assertIn("Réponse relancée.", self._salon(app))
+
+            app.query_one("#saisie").load_text("/undo")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertEqual(app.query_one("#saisie").text, "Salut !")
+
+            # 3. /modele bascule à chaud sur simulé + /theme clair + commande inconnue
+            app.query_one("#saisie").load_text("/modele simule")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertEqual(app.fournisseur_id, "simule")
+            self.assertEqual(app.modele_nom, "simulé")
+
+            app.query_one("#saisie").load_text("/theme clair")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertTrue(app.screen.has_class("theme-clair"))
+
+            app.query_one("#saisie").load_text("/modle")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertIn("commande inconnue", self._salon(app))
+            self.assertIn("/modele", self._salon(app))
+
     @staticmethod
     def _texte(app, selector):
         return app.query_one(selector).render()
