@@ -131,7 +131,7 @@ class TestModeleAPI(unittest.TestCase):
 
 class TestOutils(unittest.TestCase):
     def setUp(self):
-        self.dossier = Path(tempfile.mkdtemp(prefix="golem-test-outils-"))
+        self.dossier = Path(tempfile.mkdtemp())
         self.outils = construire_outils_defaut(self.dossier)
 
     def test_lire_un_fichier_existant(self):
@@ -183,7 +183,7 @@ class TestOutils(unittest.TestCase):
 
 class TestBoucleAgent(unittest.TestCase):
     def setUp(self):
-        self.dossier = Path(tempfile.mkdtemp(prefix="golem-test-boucle-"))
+        self.dossier = Path(tempfile.mkdtemp())
         self.outils = construire_outils_defaut(self.dossier)
 
     def _boucle(self, harnais, reponses, **kwargs) -> BoucleAgent:
@@ -264,6 +264,30 @@ class TestBoucleAgent(unittest.TestCase):
         self.assertFalse((self.dossier / "non.txt").exists())
         priere_finale = str(modele.prieres[-1])
         self.assertIn("refusée par le client", priere_finale)
+
+    def test_un_chemin_entre_guillemets_est_juge_entier(self):
+        """11/12, course réelle dans le golem privé : la phrase
+        portait un espace dans le nom, « sous/n ote.txt ». Le scan
+        par token n'a lu que « ote.txt », absent, et a refusé un
+        geste que le golem avait réellement tenu. Une citation est
+        un chemin entier : on la juge telle quelle."""
+        dossier = Path(tempfile.mkdtemp())
+        (dossier / "sous").mkdir()
+        nom = "n ote.txt"
+        (dossier / "sous" / nom).write_text("note",
+                                            encoding="utf-8")
+        capteur = Capteur(dossier)
+        verdict = capteur.verifier(
+            "J'ai écrit « sous/" + nom + " » et lu son contenu.", [])
+        self.assertTrue(verdict.tenu)
+
+    def test_une_citation_absente_est_un_motif(self):
+        """Le même juge, côté négatif : une citation absente passe mal."""
+        dossier = Path(tempfile.mkdtemp())
+        verdict = Capteur(dossier).verifier(
+            "« sous/hors_projet.txt » est écrit.", [])
+        self.assertFalse(verdict.tenu)
+        self.assertIn("nommé dans la FIN", " ; ".join(verdict.motifs))
 
     def test_un_outil_qui_n_existe_pas_le_dit(self):
         """11/12, course réelle : le modèle a demandé « lister » ; rendu
@@ -441,7 +465,7 @@ class TestOrchestrationDansLaBoucle(unittest.TestCase):
     ses partzufim. L'agent s'auto-règle : il sait dans quel être il agit."""
 
     def setUp(self):
-        self.dossier = Path(tempfile.mkdtemp(prefix="golem-test-orch-"))
+        self.dossier = Path(tempfile.mkdtemp())
         self.outils = construire_outils_defaut(self.dossier)
 
     def _boucle(self, harnais, reponses, **kwargs) -> BoucleAgent:
@@ -494,7 +518,7 @@ class TestOrchestrationDansLaBoucle(unittest.TestCase):
 
 class TestEtat(unittest.TestCase):
     def setUp(self):
-        self.dossier = Path(tempfile.mkdtemp(prefix="golem-test-etat-"))
+        self.dossier = Path(tempfile.mkdtemp())
         self.chemin = self.dossier / "etat.json"
 
     def _harnais_vivant(self) -> HarnaisKabbalistique:
@@ -559,7 +583,7 @@ class TestEtat(unittest.TestCase):
 
 class TestCLI(unittest.TestCase):
     def setUp(self):
-        self.dossier = Path(tempfile.mkdtemp(prefix="golem-test-cli-"))
+        self.dossier = Path(tempfile.mkdtemp())
         self.cwd = os.getcwd()
         os.chdir(self.dossier)
 
@@ -851,7 +875,7 @@ if __name__ == "__main__":
 
 class TestCapteur(unittest.TestCase):
     def setUp(self):
-        self.dossier = Path(tempfile.mkdtemp(prefix="golem-test-capteur-"))
+        self.dossier = Path(tempfile.mkdtemp())
         (self.dossier / "vrai.txt").write_text("bonjour", encoding="utf-8")
         self.capteur = Capteur(self.dossier)
         self.outils = construire_outils_defaut(self.dossier)

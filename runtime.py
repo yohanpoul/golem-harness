@@ -875,11 +875,14 @@ class Capteur:
     # Un chemin de fichier, nommé dans une réponse : le point avant
     # l'extension est requis (sinon « une note de test » passerait).
     CHEMIN = re.compile(r"[\w./-]+\.[A-Za-z]{1,5}\b")
-    # Ce qui dit qu'une chose manque ou a été refusée : ce n'est pas
-    # une promesse d'existence. Une FIN honnête cite aussi ses refus.
+    # Ce qui dit qu'une chose manque ou a été refusée : ce n'est pas une
+    # promesse d'existence. 11/12 : « refuse » et « absente » entrent aussi.
     NON_PROMIS = re.compile(
-        r"(refus\u00e9|ignor\u00e9|absent|manquant|pas trouv"
-        r"|hors du bac|n\u2019existe pas|aucun fichier)"
+        r"(refus\u00e9|ignor\u00e9"
+        r"|absent|manquant"
+        r"|pas trouv\u00e9|hors du bac"
+        r"|n\u2019existe pas|refuse"
+        r"|aucun fichier)"
     )
 
     def __init__(self, racine: Optional[Path] = None, coffre: Optional[Path] = None) -> None:
@@ -888,6 +891,29 @@ class Capteur:
 
     # Nombre de fichiers parcourus au plus quand on cherche un nom seul.
     LIMITE_RECHERCHE = 4000
+
+    def _existe_ici(self, fragment: str, chemin: str) -> bool:
+        """Le chemin nommé existe-t-il alors qu'un espace le coupe ?
+
+        11/12/2026, course réelle dans le golem privé : la phrase de
+        test portait « sous/n ote.txt ». Le token n'a vu que
+        « ote.txt », absent, et le capteur a refusé un geste tenu.
+        On remonte donc les mots qui précèdent le token, un à un,
+        jusqu'à un fichier qui existe. Quatre mots au plus.
+        """
+        if self._existe(chemin):
+            return True
+        position = fragment.rfind(chemin)
+        if position <= 0:
+            return False
+        mots = fragment[:position].split()
+        for coupure in range(len(mots) - 1, max(len(mots) - 5, 0), -1):
+            prefixe = " ".join(mots[coupure:]).strip(" «`'“")
+            if not prefixe or prefixe.endswith((".", ",")):
+                continue
+            if self._existe(f"{prefixe} {chemin}"):
+                return True
+        return False
 
     def _existe(self, chemin: str) -> bool:
         """Un chemin nommé existe-t-il, dans le dossier du golem ou dans sa source ?
@@ -928,13 +954,13 @@ class Capteur:
                     if not self._existe(chemin):
                         motifs.append(f"écrit mais absent du disque : {chemin}")
             # Fragment par fragment : une phrase qui raconte un refus
-            # ne promet rien de ce qui y est cité.
+            # ne promet rien de ce qui y est nommé.
             for fragment in re.split(r"[;!?\n]", texte):
                 refuse = self.NON_PROMIS.search(fragment) is not None
                 for chemin in self.CHEMIN.findall(fragment):
                     if refuse:
                         continue
-                    if not self._existe(chemin):
+                    if not self._existe_ici(fragment, chemin):
                         motifs.append(f"nommé dans la FIN mais absent : {chemin}")
         return Verdict(tenu=not motifs, motifs=motifs)
 
@@ -985,6 +1011,7 @@ class BoucleAgent:
         journal: Optional[Callable[[str], None]] = None,
         capteur: Optional["Capteur"] = None,
         sur_delta: Optional[Callable[[str], None]] = None,
+        sur_permission: Optional[Callable[[str, dict], str]]= None,
     ):
         self.harnais = harnais
         self.modele = modele
@@ -993,6 +1020,7 @@ class BoucleAgent:
         self.seuil_debordement = seuil_debordement
         self._journal = journal
         self._sur_delta = sur_delta
+        self._sur_permission = sur_permission
         self.capteur = capteur if capteur is not None else Capteur()
         self._observations: list[str] = []
         self._debordements: int = 0
@@ -1004,8 +1032,15 @@ class BoucleAgent:
         self._tache_courante: Optional[str] = None
         self.LIMITE_FIL: int = 24  # douze échanges, user puis assistant
 
+    def _refuse(self, nom: str, args: dict) -> bool:
+        """True quand le client refuse le geste (acp.py branche)."""
+        if self._sur_permission is None:
+            return False
+        return self._sur_permission(nom, args) == "refuse"
+
     def brancher(
         self,
+        sur_permission: Optional[Callable[[str, dict], str]] = None,
         journal: Optional[Callable[[str], None]] = None,
         sur_delta: Optional[Callable[[str], None]] = None,
     ) -> None:
@@ -1019,6 +1054,17 @@ class BoucleAgent:
             self._journal = _enchainer(self._journal, journal)
         if sur_delta is not None:
             self._sur_delta = _enchainer(self._sur_delta, sur_delta)
+        if sur_permission is not None:
+            ancien = self._sur_permission
+            if ancien is None:
+                self._sur_permission = sur_permission
+            else:
+                def _les_deux(nom, args):
+                    verdicts = (ancien(nom, args),
+                                sur_permission(nom, args))
+                    return ("refuse" if "refuse" in
+                            verdicts else "allow")
+                self._sur_permission = _les_deux
 
 
     def _prier_modele(self, messages: list[dict]) -> str:
@@ -1133,6 +1179,12 @@ class BoucleAgent:
                         f"constitution du golem"
                     )
                     self._journaler(f"[tour {tour}] golem : {observation}")
+                elif self._refuse(nom, args):
+                    observation = ("permission refusée "
+                                   f"par le client : {nom}")
+                    self._journaler(
+                        f"[tour {tour}] client : "
+                        f"{observation}")
                 else:
                     try:
                         observation = self.outils.appeler(nom, args)
