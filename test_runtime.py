@@ -193,6 +193,20 @@ class TestBoucleAgent(unittest.TestCase):
         self.assertEqual(rapport.lettre, "אמת")
         self.assertTrue(rapport.colle)
 
+    def test_un_outil_qui_n_existe_pas_le_dit(self):
+        """11/12, course réelle : le modèle a demandé « lister » ; rendu
+        « permission refusée », le message mentait. L'observation nomme
+        l'outil inconnu et ce que le golem sait faire, puis la boucle suit."""
+        harnais = _harnais()
+        boucle = self._boucle(harnais, [
+            'OUTIL: lister {}',
+            "FIN: clos après l'outil inconnu",
+        ])
+        rapport = boucle.tourner("Liste puis clos.")
+        seconde = " ".join(str(m.get("content", "")) for m in boucle.modele.prieres[1])
+        self.assertIn("outil inconnu", seconde)
+        self.assertTrue(rapport.termine)
+
     def test_la_permission_est_refusee_par_le_golem(self):
         """L'outil hors constitution est refusé par le golem, pas par le
         modèle : l'observation le dit, et la boucle continue."""
@@ -788,6 +802,15 @@ class TestCapteur(unittest.TestCase):
         verdict = self.capteur.verifier("l'enfant a écrit fantome.txt", [])
         self.assertFalse(verdict.tenu)
         self.assertIn("fantome.txt", verdict.motifs[0])
+
+    def test_un_fichier_ecrit_dans_un_sous_dossier_tient(self):
+        """11/12, course réelle : le golem a écrit `sous/note.txt` puis a
+        nommé `note.txt` dans sa FIN, et le capteur l'a refusé. Un nom
+        seul est cherché dans l'aire de jeu, pas seulement à sa racine."""
+        (self.dossier / "sous").mkdir()
+        (self.dossier / "sous" / "note.txt").write_text("Bonjour", encoding="utf-8")
+        verdict = self.capteur.verifier("j'ai crit note.txt", [])
+        self.assertTrue(verdict.tenu, verdict.motifs)
 
     def test_une_erreur_d_outil_laisse_un_motif(self):
         verdict = self.capteur.verifier("ok", ["erreur de l'outil : boom"])

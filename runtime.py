@@ -879,11 +879,32 @@ class Capteur:
         self.racine = Path(racine) if racine is not None else None
         self.coffre = Path(coffre) if coffre is not None else None
 
+    # Nombre de fichiers parcourus au plus quand on cherche un nom seul.
+    LIMITE_RECHERCHE = 4000
+
     def _existe(self, chemin: str) -> bool:
-        """Un chemin nommé existe-t-il, dans le dossier du golem ou dans sa source ?"""
+        """Un chemin nommé existe-t-il, dans le dossier du golem ou dans sa source ?
+
+        11/12/2026, course réelle tenue dans le golem privé : le modèle a
+        écrit `sous/note.txt` puis a nommé `note.txt` dans sa FIN, et le
+        capteur l'a refusé alors que le fichier était là. Le capteur juge
+        l'acte, pas la ponctualité du chemin : un nom seul est cherché dans
+        l'aire de jeu, borné pour rester déterministe et rapide.
+        """
         for racine in (self.racine, self.coffre):
             if racine is not None and (racine / chemin).is_file():
                 return True
+        base = Path(chemin).name
+        for racine in (self.coffre, self.racine):
+            if racine is None or not Path(racine).is_dir():
+                continue
+            compteur = 0
+            for trouve in Path(racine).rglob(base):
+                compteur += 1
+                if trouve.is_file():
+                    return True
+                if compteur >= self.LIMITE_RECHERCHE:
+                    break
         return False
 
     def verifier(self, texte: str, observations: list[str]) -> Verdict:
@@ -1077,9 +1098,15 @@ class BoucleAgent:
                 nom, args, erreur = self._analyser_appel(reponse[len("OUTIL:"):])
                 if erreur is not None:
                     observation = erreur
+                elif nom not in self.outils.noms():
+                    observation = (
+                        f"outil inconnu : « {nom} ». Ce que le golem sait "
+                        f"faire : {', '.join(self.outils.noms())}"
+                    )
+                    self._journaler(f"[tour {tour}] golem : {observation}")
                 elif not golem.peut(nom):
                     observation = (
-                        f"permission refusée : « {nom} » n'est pas dans la "
+                        f"permission refusée : « {nom} » n’est pas dans la "
                         f"constitution du golem"
                     )
                     self._journaler(f"[tour {tour}] golem : {observation}")
