@@ -16,11 +16,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 FICHIER_CONFIG = "config.json"
 FICHIER_ENV = ".env"
+DOSSIER_SESSIONS = "sessions"
+DOSSIER_BACKUPS = "backups"
 
 
 def chemin_config(dossier_data: Path) -> Path:
@@ -118,16 +123,22 @@ def enregistrer_config(
     base_url: str = "",
 ) -> Path:
     """Sauvegarde atomiquement le choix de modèle par défaut dans `data/config.json`."""
+    return mettre_a_jour_config(
+        dossier_data,
+        fournisseur=fournisseur.strip(),
+        modele=modele.strip(),
+        effort=effort.strip(),
+        base_url=base_url.strip(),
+    )
+
+
+def mettre_a_jour_config(dossier_data: Path, **champs: Any) -> Path:
+    """Met à jour des champs quelconques dans `data/config.json` atomiquement."""
     dossier = Path(dossier_data)
     dossier.mkdir(parents=True, exist_ok=True)
     chemin = chemin_config(dossier)
     existant = charger_config(dossier)
-    existant.update({
-        "fournisseur": fournisseur.strip(),
-        "modele": modele.strip(),
-        "effort": effort.strip(),
-        "base_url": base_url.strip(),
-    })
+    existant.update(champs)
     tmp = chemin.with_name("config.json.tmp")
     tmp.write_text(
         json.dumps(existant, ensure_ascii=False, indent=2) + "\n",
@@ -135,3 +146,158 @@ def enregistrer_config(
     )
     os.replace(tmp, chemin)
     return chemin
+
+
+# ── Gestion des sessions (`data/sessions/`) ──────────────────────
+
+def _slug(texte: str) -> str:
+    propre = re.sub(r"[^a-zA-Z0-9_-]+", "-", texte.strip().lower()).strip("-")
+    return propre[:40] or "session"
+
+
+def sauvegarder_session(
+    dossier_data: Path,
+    session_id: str,
+    *,
+    titre: str,
+    historique: list[dict],
+    meta: dict[str, Any] | None = None,
+) -> Path:
+    """Persiste une session de conversation dans `data/sessions/<id>.json`."""
+    dossier = Path(dossier_data) / DOSSIER_SESSIONS
+    dossier.mkdir(parents=True, exist_ok=True)
+    sid = _slug(session_id)
+    chemin = dossier / f"{sid}.json"
+    charge = {
+        "id": sid,
+        "titre": titre.strip() or sid,
+        "maj": datetime.now().isoformat(timespec="seconds"),
+        "messages": len([e for e in historique if e.get("type") in {"utilisateur", "reponse"}]),
+        "meta": dict(meta or {}),
+        "historique": list(historique),
+    }
+    tmp = chemin.with_name(f"{sid}.json.tmp")
+    tmp.write_text(json.dumps(charge, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, chemin)
+    return chemin
+
+
+def lister_sessions(dossier_data: Path, filtre: str = "") -> list[dict[str, Any]]:
+    """Liste les sessions sauvegardées, triées de la plus récente à la plus ancienne."""
+    dossier = Path(dossier_data) / DOSSIER_SESSIONS
+    if not dossier.is_dir():
+        return []
+    terme = filtre.strip().lower()
+    resultats: list[dict[str, Any]] = []
+    for f in sorted(dossier.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if terme:
+            corps = (
+                str(data.get("id", ""))
+                + " "
+                + str(data.get("titre", ""))
+                + " "
+                + " ".join(str(e.get("texte", "")) for e in data.get("historique", [])[:20])
+            ).lower()
+            if terme not in corps:
+                continue
+        resultats.append(data)
+    return resultats
+
+
+def charger_session(dossier_data: Path, cible: str) -> dict[str, Any] | None:
+    """Charge une session par numéro (1..N), identifiant ou titre partiel."""
+    sessions = lister_sessions(dossier_data)
+    if not sessions:
+        return None
+    cle = cible.strip()
+    if cle.isdigit():
+        idx = int(cle) - 1
+        if 0 <= idx < len(sessions):
+            return sessions[idx]
+    cle_bas = cle.lower()
+    for s in sessions:
+        if str(s.get("id", "")).lower() == cle_bas or str(s.get("titre", "")).lower() == cle_bas:
+            return s
+    for s in sessions:
+        if cle_bas in str(s.get("id", "")).lower() or cle_bas in str(s.get("titre", "")).lower():
+            return s
+    return None
+
+
+# ── Snapshots de sauvegarde (`data/backups/`) ────────────────────
+
+def creer_backup(dossier_data: Path, label: str = "") -> Path:
+    """Crée un snapshot des fichiers de `data/` dans `data/backups/<horodatage>`."""
+    racine = Path(dossier_data)
+    racine.mkdir(parents=True, exist_ok=True)
+    horo = datetime.now().strftime("%Y%m%d-%H%M%S")
+    nom = f"{horo}-{_slug(label)}" if label.strip() else horo
+    dest = racine / DOSSIER_BACKUPS / nom
+    dest.mkdir(parents=True, exist_ok=True)
+    for item in racine.iterdir():
+        if item.name == DOSSIER_BACKUPS or item.name.endswith(".tmp"):
+            continue
+        cible = dest / item.name
+        if item.is_dir():
+            shutil.copytree(item, cible, dirs_exist_ok=True)
+        elif item.is_file():
+            shutil.copy2(item, cible)
+    return dest
+
+
+def lister_backups(dossier_data: Path) -> list[dict[str, Any]]:
+    """Liste les snapshots disponibles du plus récent au plus ancien."""
+    racine = Path(dossier_data) / DOSSIER_BACKUPS
+    if not racine.is_dir():
+        return []
+    sortie = []
+    for d in sorted(racine.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        if not d.is_dir():
+            continue
+        fichiers = [f for f in d.rglob("*") if f.is_file()]
+        sortie.append({
+            "id": d.name,
+            "fichiers": len(fichiers),
+            "octets": sum(f.stat().st_size for f in fichiers),
+            "chemin": d,
+        })
+    return sortie
+
+
+def restaurer_backup(dossier_data: Path, nom_id: str) -> tuple[bool, str]:
+    """Restaure un snapshot (par numéro 1..N ou nom exact) sans effacer les autres backups."""
+    backups = lister_backups(dossier_data)
+    if not backups:
+        return False, "aucune sauvegarde disponible"
+    cible_b = None
+    cle = nom_id.strip()
+    if cle.isdigit():
+        idx = int(cle) - 1
+        if 0 <= idx < len(backups):
+            cible_b = backups[idx]
+    else:
+        for b in backups:
+            if b["id"] == cle or cle in b["id"]:
+                cible_b = b
+                break
+    if cible_b is None:
+        return False, f"sauvegarde introuvable : {nom_id}"
+
+    racine = Path(dossier_data)
+    source: Path = cible_b["chemin"]
+    copies = 0
+    for item in source.iterdir():
+        dest = racine / item.name
+        if item.is_dir():
+            shutil.copytree(item, dest, dirs_exist_ok=True)
+            copies += sum(1 for f in item.rglob("*") if f.is_file())
+        elif item.is_file():
+            shutil.copy2(item, dest)
+            copies += 1
+    return True, f"sauvegarde `{cible_b['id']}` restaurée ({copies} fichier(s))"

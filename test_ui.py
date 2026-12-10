@@ -115,7 +115,7 @@ class TestInterfaceVersion4(unittest.TestCase):
         source = (Path(__file__).parent / "ui.py").read_text(encoding="utf-8")
         self.assertNotIn("exclusivee", source)
         self.assertNotIn("run_worker(self._tourner(", source)
-        self.assertIn("functools.partial(self._tourner, texte)", source)
+        self.assertIn("functools.partial(self._tourner,", source)
         self.assertIn("exclusive=True", source)
 
 
@@ -557,6 +557,131 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 self.assertNotIsInstance(app.screen, SelecteurModele)
                 self.assertEqual(app.fournisseur_id, "anthropic")
+
+    async def test_registre_complet_hermes_palette_effort_sessions_backups(self):
+        from golem import HarnaisKabbalistique, Inscription
+        from outils import construire_vases
+        from ui import GolemConversation, PaletteCommandes, SelecteurEffort
+
+        dossier = Path(tempfile.mkdtemp(prefix="golem-ui-hermes-"))
+        harnais = HarnaisKabbalistique(
+            Inscription(portee="test", permissions=["lire", "ecrire"],
+                        duree="le test", proprietaire="client"),
+        )
+        simule = ModeleSimule(["FIN: Réponse 1.", "FIN: Réponse 2."])
+        boucle = BoucleAgent(
+            harnais, simule, construire_vases(dossier, lambda: simule),
+            journal=lambda ligne: None,
+        )
+        app = GolemConversation(
+            boucle, harnais, dossier / "etat.json", "simulé",
+            fournisseur_id="simule",
+        )
+        async with app.run_test(size=(120, 38)) as pilot:
+            # 1. /effort (ou /reasoning) sans argument ouvre le sélecteur interactif d'effort
+            app.query_one("#saisie").load_text("/effort")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertIsInstance(app.screen, SelecteurEffort)
+            app.screen._valider("high")
+            await pilot.pause()
+            self.assertEqual(app.effort, "high")
+
+            # 2. /reasoning low marche en ligne directe
+            app.query_one("#saisie").load_text("/reasoning low")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertEqual(app.effort, "low")
+
+            # 3. Palette de commandes (Ctrl+P / /palette) filtre et lance une commande
+            app.action_palette()
+            await pilot.pause()
+            self.assertIsInstance(app.screen, PaletteCommandes)
+            app.screen.query_one("#filtre-palette").value = "debug"
+            await pilot.pause()
+            app.screen._valider("debug")
+            await pilot.pause()
+            self.assertNotIsInstance(app.screen, PaletteCommandes)
+            self.assertIn("Diagnostic Golem", self._salon(app))
+
+            # 4. Configuration complète : personality, fast, verbose, statusbar, approvals, yolo, goal, reload
+            for cmd in (
+                "/personality concis",
+                "/fast on",
+                "/verbose off",
+                "/statusbar off",
+                "/statusbar on",
+                "/approvals manual",
+                "/yolo",
+                "/goal Livrer la V1",
+                "/reload",
+                "/config show",
+            ):
+                app.query_one("#saisie").load_text(cmd)
+                await pilot.pause()
+                app.action_envoyer()
+                await pilot.pause()
+
+            self.assertEqual(app._personality, "concis")
+            self.assertTrue(app._fast)
+            self.assertEqual(app._verbose, "off")
+            self.assertEqual(app._approvals, "off")
+            self.assertEqual(app._goal, "Livrer la V1")
+
+            # 5. Outils enable/disable, memory add, learn, skills, mcp, usage, insights, profile
+            for cmd in (
+                "/tools disable ecrire",
+                "/tools enable ecrire",
+                "/memory add Ne jamais casser data",
+                "/learn mon-skill Procédure testée",
+                "/skills list",
+                "/skills show mon-skill",
+                "/mcp",
+                "/usage",
+                "/insights",
+                "/profile",
+                "/help effort",
+            ):
+                app.query_one("#saisie").load_text(cmd)
+                await pilot.pause()
+                app.action_envoyer()
+                await pilot.pause()
+
+            salon = self._salon(app)
+            self.assertIn("mon-skill", salon)
+            self.assertIn("Utilisation de la session", salon)
+            self.assertIn("Profil actif", salon)
+            self.assertTrue((dossier / "skills" / "mon-skill" / "SKILL.md").is_file())
+
+            # 6. Sessions (/title, /branch, /new, /resume), exports (/save json & html), /backup
+            app.query_one("#saisie").load_text("Bonjour test")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause(0.1)
+
+            for cmd in (
+                "/title Session Alpha",
+                "/save json export.json",
+                "/save html export.html",
+                "/backup create avant-modif",
+                "/backup list",
+                "/branch Piste B",
+                "/new Session Neuve",
+                "/resume",
+                "/resume 1",
+                "/redraw",
+            ):
+                app.query_one("#saisie").load_text(cmd)
+                await pilot.pause()
+                app.action_envoyer()
+                await pilot.pause()
+
+            self.assertTrue((dossier / "export.json").is_file())
+            self.assertTrue((dossier / "export.html").is_file())
+            self.assertTrue(list((dossier / "backups").iterdir()))
+            self.assertTrue(list((dossier / "sessions").glob("*.json")))
 
     @staticmethod
     def _texte(app, selector):
