@@ -8,7 +8,7 @@ from pathlib import Path
 
 from noyau import HarnaisKabbalistique, Inscription
 from runtime import BoucleAgent, ModeleSimule, construire_outils_defaut
-from tzimtzum import Retrait, taille
+from tzimtzum import Retrait, resumer, taille
 
 
 def _msg(role: str, contenu: str) -> dict:
@@ -53,6 +53,20 @@ class TestRetrait(unittest.TestCase):
             Retrait(reserve_ratio=1)
         with self.assertRaises(ValueError):
             Retrait(garder=0)
+
+    def test_les_jetes_sont_identifies(self):
+        r = Retrait(seuil=100, garder=2).retirer(
+            [_msg("user", "ancien-" + "x" * 90), _msg("assistant", "ok"),
+             _msg("user", "récent"), _msg("assistant", "ok")])
+        self.assertEqual([m["content"][:6] for m in r.jetes_messages], ["ancien", "ok"])
+
+    def test_resumer_demande_fidelite(self):
+        vus = []
+        texte = resumer([_msg("user", "Valeur A = X1.")],
+                        lambda ms: vus.append(ms) or "Valeur A = X1.")
+        self.assertEqual(texte, "Valeur A = X1.")
+        self.assertIn("fidèlement", vus[0][0]["content"])
+        self.assertIn("Valeur A = X1.", vus[0][1]["content"])
 
 
 class TestRetraitDansLaBoucle(unittest.TestCase):
@@ -127,6 +141,19 @@ class TestRetraitDansLaBoucle(unittest.TestCase):
         boucle._fil = [_msg("user", "ancien-" + "x" * 50) for _ in range(4)]
         boucle.tourner("FIN")
         self.assertEqual(len(modele.prieres[-1]), 6)
+
+    def test_resume_insere_apres_jet(self):
+        modele = ModeleSimule(["Valeur A = X1.", "FIN: ok"])
+        b = BoucleAgent(self._harnais(), modele, self.outils,
+                        seuil_debordement=2000, journal=None,
+                        retrait=True, resume=True)
+        b._fil = [_msg("user", "Valeur A = X1.\n" + "bruit " * 330),
+                  _msg("assistant", "Noté."), _msg("user", "utile"),
+                  _msg("assistant", "ok")]
+        b.tourner("consigne")
+        self.assertEqual(len(modele.prieres), 2)
+        self.assertIn("Résumé des échanges précédents : Valeur A = X1.",
+                      str(modele.prieres[1]))
 
 
 if __name__ == "__main__":

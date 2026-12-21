@@ -52,7 +52,7 @@ from noyau import (
     NiveauMemoire,
     StatutGolem,
 )
-from tzimtzum import Retrait
+from tzimtzum import Retrait, resumer
 from lexique import capacite, retrait as lexique_retrait
 
 VERSION = "V1"
@@ -1032,8 +1032,10 @@ class BoucleAgent:
         sur_delta: Optional[Callable[[str], None]] = None,
         sur_permission: Optional[Callable[[str, dict], str]]= None,
         retrait: bool = False,  # suspendu au tour 1 : jet sans résumé
+        resume: bool = False,  # suspendu au tour 2 : résumé des jetés
     ):
         self.retrait_actif = retrait
+        self.resume_actif = resume
         self.harnais = harnais
         self.modele = modele
         self.outils = outils
@@ -1162,6 +1164,16 @@ class BoucleAgent:
                                         "le budget de contexte disponible.", "gevurah")
                 if resultat.jetes:
                     messages = resultat.messages
+                    if self.resume_actif and resultat.jetes_messages:
+                        resume_texte = resumer(resultat.jetes_messages,
+                                               self._prier_modele)
+                        messages = ([messages[0]] if messages and
+                                    messages[0].get("role") == "system" else []) \
+                            + [dict(role="user",
+                                    content="Résumé des échanges précédents : "
+                                            + resume_texte)] \
+                            + (messages[1:] if messages and
+                               messages[0].get("role") == "system" else messages)
                     reconstruire = getattr(self.modele, "reconstruire_contexte", None)
                     if reconstruire is not None:
                         reconstruire()

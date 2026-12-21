@@ -25,7 +25,7 @@ mot de la source n'atteint l'écran.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 def taille(messages: list[dict]) -> int:
@@ -41,6 +41,7 @@ class ResultatRetrait:
     jetes: int
     pression_avant: float
     pression_apres: float
+    jetes_messages: list[dict] = field(default_factory=list)
 
 
 class Retrait:
@@ -99,6 +100,24 @@ class Retrait:
                 break
             budget -= taille(gardes[jetes:fin])
             jetes = fin
+        jetes_messages = gardes[:jetes]
         gardes = gardes[jetes:]
         retenus = systeme + gardes
-        return ResultatRetrait(retenus, jetes, avant, self.pression(retenus))
+        return ResultatRetrait(retenus, jetes, avant, self.pression(retenus),
+                               jetes_messages=jetes_messages)
+
+
+def resumer(messages: list[dict], prier) -> str:
+    """Résumé fidèle des messages jetés, généré par le modèle.
+
+    `prier` prend une liste de messages et rend une réponse. Le résumé
+    doit garder toutes les valeurs et corrections ; il ne choisit pas.
+    """
+    corps = "\n".join(
+        f"{m.get('role', '?')}: {m.get('content', '')}" for m in messages)
+    return prier([
+        dict(role="system", content="Résume fidèlement ces échanges. "
+              "Garde toutes les valeurs, corrections et consignes, "
+              "sans en inventer. Réponds uniquement le résumé."),
+        dict(role="user", content=corps),
+    ]).strip()
