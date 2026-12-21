@@ -15,7 +15,7 @@ Pioche : `badlogic/pi-mono` 1.10.0, `compaction.ts`
 `shouldCompact` (seuil `contextWindow - reserveTokens`) ;
 `letta-ai/letta-code` 0.34.110, réserve de 20 % au maximum.
 Adaptation Golem : la limite utilisable est `seuil * (1 - réserve)`
-et le retrait jette le minimum d'anciens, un par un, garde le
+et le retrait jette le minimum d'anciens, par échanges, garde le
 système et les plus récents, avant le seuil de rupture
 (`deborde`, niveau 2).
 
@@ -50,7 +50,7 @@ class Retrait:
         self,
         seuil: int = 20000,
         reserve_ratio: float = 0.2,
-        garder: int = 4,
+        garder: int = 1,
     ) -> None:
         if seuil <= 0:
             raise ValueError("le seuil doit être positif")
@@ -89,8 +89,16 @@ class Retrait:
         systeme = [m for m in messages if m.get("role") == "system"]
         gardes = [m for m in messages if m.get("role") != "system"]
         jetes = 0
-        while len(gardes) > 1 and taille(systeme + gardes) >= self.limite_utilisable:
-            gardes.pop(0)
-            jetes += 1
+        budget = taille(messages)
+        while len(gardes) - jetes > self.garder and budget >= self.limite_utilisable:
+            fin = jetes + 1
+            if (fin < len(gardes) and gardes[jetes].get("role") == "user"
+                    and gardes[fin].get("role") == "assistant"):
+                fin += 1
+            if len(gardes) - fin < self.garder:
+                break
+            budget -= taille(gardes[jetes:fin])
+            jetes = fin
+        gardes = gardes[jetes:]
         retenus = systeme + gardes
         return ResultatRetrait(retenus, jetes, avant, self.pression(retenus))

@@ -81,9 +81,7 @@ def est_commande_update(texte: str) -> bool:
 
 # Script de démonstration hors ligne : écrire un fichier, puis clore.
 DEMO_REPONSES = [
-    'OUTIL: ecrire {"chemin": "prague.txt", "contenu": "Le golem de Prague '
-    'reçoit le Nom sur le front : emet (vérité). Tant que la lettre est là, '
-    'le golem vit."}',
+    'OUTIL: ecrire {"chemin": "prague.txt", "contenu": "Prague, ville de ponts."}',
     "FIN: le fichier prague.txt est écrit ; la démonstration est terminée.",
 ]
 
@@ -112,25 +110,16 @@ CONSTITUTION_PAR_DEFAUT = {
 # étages suivent les cinq niveaux d'âme (Zohar ; Moshe Miller, « Neshamah »).
 INDEX_MEMOIRE = """# La mémoire à cinq étages
 
-> Index du dossier `memoire/`. La mémoire est un acte (`zekhirah`) : ramener le
-> caché dans le présent, pas un stockage. Les cinq étages suivent les cinq
-> niveaux d'âme.
-
-| Étage | Mémoire de | Monde |
-|---|---|---|
-| `nefesh` | le corps : les faits, la force vitale | Assiyah |
-| `ruach` | le caractère : les émotions | Yetzirah |
-| `neshamah` | l'intelligence : la compréhension | Beri'ah |
-| `chayah` | le vivant : la nullification | Atzilout |
-| `yechidah` | l'unique : l'essence | Adam Kadmon |
+1. Les faits observés
+2. Les habitudes et le caractère
+3. La compréhension
+4. L’identité
+5. L’essentiel
 """
 
-# Le livre de remembrance (sefer zekhirah) : écrit devant la source, fonction de
-# discernement. Le golem y consigne ce qui mérite de survivre aux sessions.
-LIVRE_ENTETE = """# Le livre de remembrance
+LIVRE_ENTETE = """# Journal de mémoire
 
-> `sefer zekhirah` : écrit devant la source, fonction de discernement. Le
-> golem y consigne ce qui mérite de survivre d'une session à l'autre.
+Golem consigne ici les informations utiles d’une session à l’autre.
 """
 
 
@@ -424,7 +413,7 @@ def _afficher_rapport(rapport, titre: str = "rapport") -> None:
     else:
         print(f"  non terminé ({rapport.tours} tours) ; échec : {rapport.echec}")
         if rapport.debordement:
-            print("  le contexte a déborder : l'alignement s'est détache ; "
+            print("  le contexte a débordé, l’alignement a été interrompu ; "
           "à réparer avant la course suivante.")
     print(
         f"  maturation : {lexique.niveau(rapport.ame)} · " 
@@ -734,21 +723,19 @@ def principal(argv: list[str] | None = None) -> int:
                         help="nombre de caractères que le contexte tient avant "
                              "de déborder "
                              "(défaut : 20000 ; un seuil minuscule prouve que "
-                             "le débordement est absorbé par un tikkun)")
+                             "la réparation automatique est sollicitée)")
     parser.add_argument("--portee", default=None, help="la portée de la constitution")
     parser.add_argument("--duree", default=None, help="la durée de la constitution")
     parser.add_argument("--proprietaire", default=None,
                         help="le propriétaire de la constitution (défaut : l'utilisateur de la machine)")
     parser.add_argument("--source", default="la Torah",
-                        help="la source à laquelle l'agent s'aligne "
-                             "(défaut : la Torah)")
+                        help="la référence interne de l’agent")
     parser.add_argument("--dossier", default=None,
                         help="le dossier de la course : l'état et les outils y vivent. "
                              "Sans lui, le dossier privé du dépôt (data/).")
-    parser.add_argument("--kavanah", default="",
-                        help="l'intention de la course. Sans elle, le birur extrait "
-                             "l'étincelle mais ne l'élève pas (Kuntres Acharon, "
-                             "essais 4 : sans kavanah, l'acte n'élève pas).")
+    parser.add_argument("--intention", dest="kavanah", metavar="OBJECTIF", default="",
+                        help="objectif de la tâche pour guider les améliorations")
+    parser.add_argument("--kavanah", dest="kavanah", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     # Le dossier de la course, unique racine de tout ce que le golem lit ou écrit.

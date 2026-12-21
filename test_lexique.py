@@ -130,5 +130,39 @@ class TestAucunMotDeLaSource(unittest.TestCase):
         self.assertEqual(len(lexique.ETIQUETTES_STAT), len(StatutGolem))
 
 
+class SurfacesClient(unittest.TestCase):
+    def verifier(self, texte):
+        import re
+        self.assertNotRegex(texte.casefold(), r"\bemet\b")
+        for mot in (*lexique.MOTS_DE_LA_SOURCE, "torah", "cabalistique"):
+            self.assertNotIn(mot.casefold(), texte.casefold(), mot)
+
+    def test_documents_aide_demo(self):
+        from pathlib import Path
+        import subprocess
+        import sys
+        racine = Path(__file__).parent
+        for doc in ("README.md", "avancement.html"):
+            self.verifier((racine / doc).read_text())
+        for option in ("--help", "--demo"):
+            self.verifier(subprocess.check_output(
+                [sys.executable, "-B", "golem.py", option], text=True, cwd=racine))
+
+    def test_prompt_journal_et_installation(self):
+        from golem import INDEX_MEMOIRE, LIVRE_ENTETE
+        from runtime import BoucleAgent, ModeleSimule, construire_outils_defaut
+        from noyau import HarnaisKabbalistique, Inscription
+        from pathlib import Path
+        journal = []
+        b = BoucleAgent(
+            HarnaisKabbalistique(Inscription("tâche", ["lire"]), source="la Torah"),
+            ModeleSimule(["FIN: "]), construire_outils_defaut(Path.cwd()),
+            journal=journal.append, seuil_debordement=1)
+        self.verifier(b.prompt_constitution() + INDEX_MEMOIRE + LIVRE_ENTETE)
+        rapport = b.tourner("exemple")
+        self.assertTrue(rapport.debordement)
+        self.verifier("\n".join(journal) + str(rapport.echec))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
