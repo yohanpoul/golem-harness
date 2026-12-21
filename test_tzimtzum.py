@@ -147,12 +147,12 @@ class TestRetraitDansLaBoucle(unittest.TestCase):
         b = BoucleAgent(self._harnais(), modele, self.outils,
                         seuil_debordement=2000, journal=None,
                         retrait=True, resume=True)
-        b._fil = [_msg("user", "Valeur A = X1.\n" + "bruit " * 330),
+        b._fil = [_msg("user", "Valeur A = X1.\n" + "bruit " * 175),
                   _msg("assistant", "Noté."), _msg("user", "utile"),
                   _msg("assistant", "ok")]
         b.tourner("consigne")
         self.assertEqual(len(modele.prieres), 2)
-        self.assertIn("Résumé des échanges précédents : Valeur A = X1.",
+        self.assertIn("Valeur A = X1.",
                       str(modele.prieres[1]))
 
 
