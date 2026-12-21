@@ -52,6 +52,8 @@ from noyau import (
     NiveauMemoire,
     StatutGolem,
 )
+from tzimtzum import Retrait
+from lexique import retrait as lexique_retrait
 
 VERSION = "V1"
 
@@ -1024,7 +1026,9 @@ class BoucleAgent:
         capteur: Optional["Capteur"] = None,
         sur_delta: Optional[Callable[[str], None]] = None,
         sur_permission: Optional[Callable[[str, dict], str]]= None,
+        retrait: bool = False,  # suspendu au tour 1 : jet sans résumé
     ):
+        self.retrait_actif = retrait
         self.harnais = harnais
         self.modele = modele
         self.outils = outils
@@ -1145,6 +1149,15 @@ class BoucleAgent:
             + [{"role": "user", "content": tache}]
         )
         for tour in range(1, self.max_tours + 1):
+            if self.retrait_actif:
+                resultat = Retrait(self.seuil_debordement).retirer(messages)
+                if resultat.jetes:
+                    messages = resultat.messages
+                    self._journaler(
+                        f"[tour {tour}] {lexique_retrait()} : {resultat.jetes} "
+                        f"anciens messages jetés, pression "
+                        f"{resultat.pression_avant} -> {resultat.pression_apres}"
+                    )
             self._journaler(f"[tour {tour}] demande au modèle")
             try:
                 reponse = self._prier_modele(messages)

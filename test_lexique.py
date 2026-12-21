@@ -10,8 +10,15 @@ import unittest
 import lexique
 
 from lexique import (alignement, capacite, etat_du_golem, lecons, niveau,
-                     origine, statut_de)
+                     origine, retrait, statut_de)
+
+
 from noyau import Ame, Golem, StatutGolem
+
+
+class TestRetrait(unittest.TestCase):
+    def test_le_retrait_est_dit_place_reservee(self):
+        self.assertEqual(retrait(), "place réservée")
 
 
 class TestMaturation(unittest.TestCase):

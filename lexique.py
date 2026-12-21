@@ -137,6 +137,10 @@ def alignement(colle) -> str:
     """Rend l'alignement à la source en technique : « tenu » ou « détaché »."""
     return "tenu" if colle else "détaché"
 
+def retrait() -> str:
+    """Le retrait du niveau 1, dit en technique : « place réservée »."""
+    return "place réservée"
+
 
 def lecons(rapport: dict) -> str:
     """Rend le rapport des leçons en technique (le `birur` du code).
