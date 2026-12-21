@@ -52,7 +52,7 @@ from noyau import (
     NiveauMemoire,
     StatutGolem,
 )
-from tzimtzum import Retrait
+from tzimtzum import Retrait, SyntheseInvalide, reinserer
 from lexique import capacite, retrait as lexique_retrait
 
 VERSION = "V1"
@@ -612,6 +612,27 @@ class ModeleCLI:
         with self._lock:
             self._fermer_interne()
 
+    def prier_isole(self, messages: list[dict]) -> str:
+        """Aucun delta, aucune continuation, aucune mutation de la session principale."""
+        if not self._persistant:
+            return self.prier(messages)
+        if not self.model:
+            raise ModeleError("Modèle absent pour la synthèse.")
+        commande = [*self.commande, "--model", self.model, "--no-server", "--sandbox",
+                    "--mode", "plan", "--disable-slash-commands"]
+        if self._effort_compatible_agy():
+            commande.extend(["--effort", self._effort_compatible_agy()])
+        commande.extend(["--print", _prompt_depuis_messages(messages)])
+        try:
+            with tempfile.TemporaryDirectory(prefix="golem-synthese-") as dossier:
+                proc = subprocess.run(commande, cwd=dossier, text=True, capture_output=True,
+                                      stdin=subprocess.DEVNULL, timeout=self.timeout)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ModeleError("Synthèse isolée indisponible.") from exc
+        if proc.returncode:
+            raise ModeleError("Échec du processus de synthèse.")
+        return proc.stdout.strip()
+
     def reconstruire_contexte(self) -> None:
         """La prochaine requête doit reprendre la projection complète, sans ancien état."""
         if self._persistant:
@@ -1032,8 +1053,14 @@ class BoucleAgent:
         sur_delta: Optional[Callable[[str], None]] = None,
         sur_permission: Optional[Callable[[str, dict], str]]= None,
         retrait: bool = False,  # suspendu au tour 1 : jet sans résumé
+        resume: bool = False,  # expérimental, inactif par défaut
+        extraction: bool = False,
     ):
         self.retrait_actif = retrait
+        if resume and extraction:
+            raise ValueError("Choisir un seul mode de conservation.")
+        self.extraction_active = extraction
+        self.resume_actif = resume
         self.harnais = harnais
         self.modele = modele
         self.outils = outils
@@ -1162,13 +1189,27 @@ class BoucleAgent:
                                         "le budget de contexte disponible.", "gevurah")
                 if resultat.jetes:
                     messages = resultat.messages
-                    reconstruire = getattr(self.modele, "reconstruire_contexte", None)
-                    if reconstruire is not None:
-                        reconstruire()
+                    try:
+                        if self.resume_actif or self.extraction_active:
+                            isole = getattr(self.modele, "prier_isole", None)
+                            if isole is None and isinstance(self.modele, (ModeleSimule, ModeleAPI)):
+                                isole = self.modele.prier
+                            if not self.extraction_active and isole is None:
+                                raise SyntheseInvalide("Synthèse isolée non prise en charge.")
+                            messages = reinserer(messages, resultat.jetes_messages,
+                                                reduction.limite_utilisable, isole,
+                                                self.extraction_active)
+                        reconstruire = getattr(self.modele, "reconstruire_contexte", None)
+                        if reconstruire is not None:
+                            reconstruire()
+                    except SyntheseInvalide as exc:
+                        return self._echouer(tour, str(exc), "gevurah")
+                    except (ModeleError, TimeoutError, OSError):
+                        return self._echouer(tour, "Réduction du contexte impossible.", "gevurah")
                     self._journaler(
                         f"[tour {tour}] {lexique_retrait()} : {resultat.jetes} "
                         f"anciens messages jetés, pression "
-                        f"{resultat.pression_avant} -> {resultat.pression_apres}"
+                        f"{resultat.pression_avant} -> {reduction.pression(messages)}"
                     )
             self._journaler(f"[tour {tour}] demande au modèle")
             try:
