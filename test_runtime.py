@@ -493,9 +493,10 @@ class TestOrchestrationDansLaBoucle(unittest.TestCase):
         harnais = _harnais()
         boucle = self._boucle(harnais, ["FIN: clos"])
         mochin = harnais.orchestrer()["mochin_zeir_anpin"]
+        from lexique import capacite
         constitution = boucle.prompt_constitution()
         self.assertIn(
-            f"Ton mochin (capacité cognitive, les partzufim) : {mochin}",
+            f"Capacité cognitive : {capacite(mochin)}",
             constitution,
         )
 

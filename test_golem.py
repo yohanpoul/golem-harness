@@ -118,7 +118,7 @@ class TestInstallation(unittest.TestCase):
     def teste_index_memoire_cite_les_cinq_etages(self):
         installer(self.dossier)
         index = _lire(self.dossier / "memoire" / "MEMORY.md")
-        for etage in ("nefesh", "ruach", "neshamah", "chayah", "yechidah"):
+        for etage in ("faits", "caractère", "compréhension", "identité", "essentiel"):
             self.assertIn(etage, index, f"l'étage {etage} manque dans l'index")
         self.assertEqual(index, INDEX_MEMOIRE)
 
@@ -126,7 +126,7 @@ class TestInstallation(unittest.TestCase):
         installer(self.dossier)
         livre = _lire(self.dossier / "livre.md")
         self.assertEqual(livre, LIVRE_ENTETE)
-        self.assertIn("sefer zekhirah", livre)
+        self.assertIn("Journal de mémoire", livre)
 
     # --- Idempotence : on n'écrase jamais une donnée existante ----------
 

@@ -53,7 +53,7 @@ from noyau import (
     StatutGolem,
 )
 from tzimtzum import Retrait
-from lexique import retrait as lexique_retrait
+from lexique import capacite, retrait as lexique_retrait
 
 VERSION = "V1"
 
@@ -612,6 +612,11 @@ class ModeleCLI:
         with self._lock:
             self._fermer_interne()
 
+    def reconstruire_contexte(self) -> None:
+        """La prochaine requête doit reprendre la projection complète, sans ancien état."""
+        if self._persistant:
+            self.fermer()
+
     def _message_pour_session(self, messages: list[dict]) -> str:
         """Premier tour : constitution complète ; tours suivants : delta seul."""
         if self._tours_session == 0 or not messages:
@@ -946,7 +951,7 @@ class Capteur:
     def verifier(self, texte: str, observations: list[str]) -> Verdict:
         motifs: list[str] = []
         if not texte:
-            motifs.append("FIN sans texte : le vessel rend le vide")
+            motifs.append("FIN sans texte")
         for observation in observations:
             if observation.startswith("erreur de l'outil"):
                 motifs.append(observation)
@@ -1004,7 +1009,7 @@ class BoucleAgent:
     Chaque tour traverse le golem :
       - un outil hors permissions est refusé par le golem, pas par le modèle ;
       - trop de lumière (contexte au-delà du seuil) fait déborder le vessel :
-        le deveikut se détache, la boucle s'arrête, `tikkun_du_vessel`
+        alignement interrompu, la boucle s'arrête, `tikkun_du_vessel`
         répare ;
       - un échec (modèle en erreur, tours épuisés) traverse shevirah → birur →
         tikkun : la leçon est extraite de l'échec et l'âme monte d'un niveau.
@@ -1105,20 +1110,19 @@ class BoucleAgent:
         inscription = self.harnais.golem.inscription
         duree = inscription.duree or "cette session"
         mochin = self.harnais.orchestrer()["mochin_zeir_anpin"]
+        source = self.harnais.deveikut.source
+        reference = (f"Référence : {source}\n"
+                     if source and source != "la Torah" else "")
         return (
-            f"Tu es Golem, le harnais kabbalistique de "
+            f"Tu es Golem, l’assistant de "
             f"{inscription.proprietaire}.\n"
             f"Portée : {inscription.portee}\n"
             f"Durée : {duree}\n"
-            f"Source d'adhérence (deveikut) : {self.harnais.deveikut.source}\n"
+            f"{reference}"
             f"Permissions : {', '.join(inscription.permissions) or 'aucune'}\n"
-            f"Ton mochin (capacité cognitive, les partzufim) : {mochin}\n"
+            f"Capacité cognitive : {capacite(mochin)}\n"
             f"Outils disponibles :\n{self.outils.decrire()}\n"
-            f"Style de réponse : toujours en langage courant, pour tout \n"
-            f"le monde. Jamais de vocabulaire cabalistique à l'écran \n"
-            f"(ni vessel, ni deveikut, ni tikkun) : ces noms vivent dans \n"
-            f"le code, pas dans les réponses. La Kabbale est la source \n"
-            f"du harnais, pas son jargon.\n"
+            "Réponds en langage courant, sans exposer les termes internes.\n"
             f"À chaque tour, réponds exactement par :\n"
             f"  OUTIL: <nom> <arguments en JSON>   pour appeler un outil\n"
             f"  FIN: <texte>                       pour clore la tâche"
@@ -1131,7 +1135,7 @@ class BoucleAgent:
         golem = self.harnais.golem
         if golem.statut == StatutGolem.RETOUR:
             raise RuntimeError(
-                "le golem est retourné à la poussière (met) : "
+                "agent désactivé : "
                 "réactiver avant de tourner"
             )
         if golem.statut == StatutGolem.DEBORDANT:
@@ -1150,9 +1154,17 @@ class BoucleAgent:
         )
         for tour in range(1, self.max_tours + 1):
             if self.retrait_actif:
-                resultat = Retrait(self.seuil_debordement).retirer(messages)
+                # Protéger la tâche et tous les appels et résultats de cette exécution.
+                reduction = Retrait(self.seuil_debordement, garder=1 + 2 * (tour - 1))
+                resultat = reduction.retirer(messages)
+                if reduction.doit_retirer(resultat.messages):
+                    return self._echouer(tour, "La demande et ses résultats dépassent "
+                                        "le budget de contexte disponible.", "gevurah")
                 if resultat.jetes:
                     messages = resultat.messages
+                    reconstruire = getattr(self.modele, "reconstruire_contexte", None)
+                    if reconstruire is not None:
+                        reconstruire()
                     self._journaler(
                         f"[tour {tour}] {lexique_retrait()} : {resultat.jetes} "
                         f"anciens messages jetés, pression "
@@ -1171,7 +1183,7 @@ class BoucleAgent:
             if golem.deborde(contexte / self.seuil_debordement):
                 self._journaler(
                     f"[tour {tour}] débordement : {contexte} > "
-                    f"{self.seuil_debordement} ; le deveikut se détache"
+                    f"{self.seuil_debordement} ; alignement interrompu"
                 )
                 self.harnais.deveikut.se_detache()
                 self._debordements += 1
@@ -1223,8 +1235,7 @@ class BoucleAgent:
 
             # Ni OUTIL ni FIN : le texte brut est pris pour une réponse finale.
             self._journaler(
-                "[tour ] pas de marqueu : "
-                "la réponse lt la tche."
+                f"[tour {tour}] réponse finale sans marqueur"
             )
             return self._clore(tour, reponse.strip())
 

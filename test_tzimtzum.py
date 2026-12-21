@@ -66,7 +66,7 @@ class TestRetraitDansLaBoucle(unittest.TestCase):
             source="la Torah",
         )
 
-    def test_le_retrait_jette_avant_la_rupture(self):
+    def test_refus_si_la_constitution_seule_depasse_le_budget(self):
         modele = ModeleSimule(["FIN: ok"])
         boucle = BoucleAgent(
             self._harnais(), modele, self.outils, seuil_debordement=100,
@@ -74,13 +74,51 @@ class TestRetraitDansLaBoucle(unittest.TestCase):
         )
         boucle._fil = [_msg("user", "ancien-" + "x" * 50) for _ in range(4)]
         rapport = boucle.tourner("FIN")
-        self.assertTrue(rapport.termine)
-        envoyes = modele.prieres[-1]
-        self.assertEqual(envoyes[0]["role"], "system")
-        self.assertEqual(envoyes[-1]["content"], "FIN")
-        self.assertEqual(len(envoyes), 2)  # système + 1 récent : le système seul dépasse la limite
+        self.assertFalse(rapport.termine)
+        self.assertIn("budget", rapport.echec)
+        self.assertEqual(modele.prieres, [])
 
-    def test_le_temoins_sans_retrait_garde_tout(self):
+    def test_reconstruction_et_tache_protegee(self):
+        from unittest.mock import Mock
+        modele = ModeleSimule(['OUTIL: lire {"chemin": "absent"}', "FIN: ok"])
+        modele.reconstruire_contexte = Mock()
+        b = BoucleAgent(self._harnais(), modele, self.outils, seuil_debordement=2000,
+                        journal=None, retrait=True)
+        b._fil = [_msg("user", "X"*2000), _msg("assistant", "obsolète"),
+                  _msg("user", "utile"), _msg("assistant", "ok")]
+        b.tourner("consigne")
+        modele.reconstruire_contexte.assert_called_once()
+        self.assertEqual(len(modele.prieres), 2)
+        for messages in modele.prieres:
+            self.assertIn("consigne", str(messages))
+            self.assertIn("utile", str(messages))
+            self.assertNotIn("obsolète", str(messages))
+
+    def test_session_cli_repart_sur_le_contexte_retenu(self):
+        from runtime import ModeleCLI
+        from unittest.mock import Mock
+        cli = ModeleCLI(["agy"], model="test")
+        cli._proc = Mock()
+        ancien = cli._proc
+        cli._tours_session = 2
+        messages = [_msg("system", "instructions"), _msg("user", "récent"),
+                    _msg("user", "question")]
+        self.assertEqual(cli._message_pour_session(messages), "question")
+        cli.reconstruire_contexte()
+        ancien.stdin.close.assert_called_once()
+        self.assertIsNone(cli._proc)
+        self.assertIn("récent", cli._message_pour_session(messages))
+
+    def test_par_defaut_aucune_perte_et_reference_personnalisee(self):
+        h = HarnaisKabbalistique(Inscription("tâche", ["lire"]), source="manuel interne")
+        modele = ModeleSimule(["FIN: ok"])
+        b = BoucleAgent(h, modele, self.outils, seuil_debordement=100, journal=None)
+        b._fil = [_msg("user", "à garder")]
+        b.tourner("question")
+        self.assertIn("manuel interne", modele.prieres[0][0]["content"])
+        self.assertEqual(modele.prieres[0][1]["content"], "à garder")
+
+    def test_le_temoin_sans_retrait_garde_tout(self):
         modele = ModeleSimule(["FIN: ok"])
         boucle = BoucleAgent(
             self._harnais(), modele, self.outils, seuil_debordement=100,
