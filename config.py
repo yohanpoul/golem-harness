@@ -162,6 +162,7 @@ def sauvegarder_session(
     titre: str,
     historique: list[dict],
     meta: dict[str, Any] | None = None,
+    fil: list[dict[str, str]] | None = None,
 ) -> Path:
     """Persiste une session de conversation dans `data/sessions/<id>.json`."""
     dossier = Path(dossier_data) / DOSSIER_SESSIONS
@@ -176,6 +177,12 @@ def sauvegarder_session(
         "meta": dict(meta or {}),
         "historique": list(historique),
     }
+    if fil is not None:
+        charge["fil"] = [
+            {"role": str(m.get("role", "")), "content": str(m.get("content", ""))}
+            for m in fil
+            if isinstance(m, dict) and m.get("role") and "content" in m
+        ]
     tmp = chemin.with_name(f"{sid}.json.tmp")
     tmp.write_text(json.dumps(charge, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, chemin)

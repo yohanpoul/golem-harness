@@ -23,6 +23,7 @@ from ui import (
     est_commande_update,
     etiquette_outil,
     formater_ligne_action,
+    mesurer_contexte,
     texte_rapport,
 )
 
@@ -93,6 +94,25 @@ class TestInterfaceVersion4(unittest.TestCase):
         self.assertIn("contexte 50%", jauge)
         self.assertIn("█", jauge)
         self.assertIn("░", jauge)
+
+    def test_jauge_contexte_inclut_le_fil_et_distingue_observations(self):
+        fausse_boucle = type("B", (), {
+            "seuil_debordement": 1000,
+            "_fil": [
+                {"role": "user", "content": "a" * 250},
+                {"role": "assistant", "content": "b" * 150},
+            ],
+            "_observations": ["c" * 200],
+            "prompt_constitution": lambda self: "s" * 100,
+        })()
+        m = mesurer_contexte(fausse_boucle)
+        self.assertEqual(m["base"], 100)
+        self.assertEqual(m["fil"], 400)
+        self.assertEqual(m["nb_fil"], 2)
+        self.assertEqual(m["observations"], 200)
+        self.assertEqual(m["prochain_appel"], 500)
+        self.assertEqual(calculer_pourcentage_contexte(fausse_boucle, inclure_observations=False), 50)
+        self.assertEqual(calculer_pourcentage_contexte(fausse_boucle, inclure_observations=True), 70)
 
     def test_carte_outils_groupee_et_diff(self):
         palette = PALETTES["sombre"]
@@ -717,6 +737,319 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((dossier / "export.html").is_file())
             self.assertTrue(list((dossier / "backups").iterdir()))
             self.assertTrue(list((dossier / "sessions").glob("*.json")))
+
+    async def test_compress_reduit_reellement_le_fil_et_evite_faux_succes(self):
+        from golem import HarnaisKabbalistique, Inscription
+        from outils import construire_vases
+        from ui import GolemConversation
+
+        class ModeleEspion:
+            def __init__(self, reponses):
+                self._reponses = list(reponses)
+                self.appels = []
+                self.reconstructions = 0
+
+            def prier(self, messages):
+                self.appels.append([dict(m) for m in messages])
+                return self._reponses.pop(0)
+
+            def reconstruire_contexte(self):
+                self.reconstructions += 1
+
+        dossier = Path(tempfile.mkdtemp(prefix="golem-ui-compress-"))
+        harnais = HarnaisKabbalistique(
+            Inscription(portee="test", permissions=["lire"], duree="test", proprietaire="client"),
+        )
+        modele = ModeleEspion(["FIN: R1", "FIN: R2", "FIN: R3", "FIN: R4"])
+        boucle = BoucleAgent(
+            harnais, modele, construire_vases(dossier, lambda: modele),
+            journal=lambda ligne: None,
+        )
+        app = GolemConversation(boucle, harnais, dossier / "etat.json", "espion")
+        async with app.run_test(size=(110, 34)) as pilot:
+            # 1. Fil vide : /compress ne prétend pas avoir compacté
+            app.query_one("#saisie").load_text("/compress")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertIn("rien à compacter", self._salon(app))
+            self.assertEqual(modele.reconstructions, 0)
+
+            # 2. Trois échanges remplissent _fil (6 messages)
+            for msg in ("SECRET-UN " + "x" * 120, "SECRET-DEUX " + "y" * 120, "GARDE-TROIS"):
+                app.query_one("#saisie").load_text(msg)
+                await pilot.pause()
+                app.action_envoyer()
+                await pilot.pause(0.05)
+            self.assertEqual(len(boucle._fil), 6)
+
+            # 3. /context mentionne le fil et le total du prochain appel
+            app.query_one("#saisie").load_text("/context")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            salon = self._salon(app)
+            self.assertIn("Fil de conversation (6 message(s))", salon)
+            self.assertIn("Total envoyé au prochain appel", salon)
+
+            # 4. /compress --preview n'altère pas _fil
+            app.query_one("#saisie").load_text("/compress 1 --preview")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertEqual(len(boucle._fil), 6)
+            self.assertIn("aperçu : fil réduit de 6 → 2", self._salon(app))
+
+            # 5. /compress 1 réduit réellement _fil à 2 messages et réinitialise le modèle
+            app.query_one("#saisie").load_text("/compress 1")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertEqual(len(boucle._fil), 2)
+            self.assertEqual(modele.reconstructions, 1)
+            salon_plat = " ".join(self._salon(app).split())
+            self.assertIn("266 caractères libérés pour le prochain appel", salon_plat)
+
+            # 6. Le tour suivant ne reçoit plus SECRET-UN ni SECRET-DEUX
+            app.query_one("#saisie").load_text("Suite après compaction")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause(0.05)
+            dernier_envoi = "\n".join(m["content"] for m in modele.appels[-1])
+            self.assertNotIn("SECRET-UN", dernier_envoi)
+            self.assertNotIn("SECRET-DEUX", dernier_envoi)
+            self.assertIn("GARDE-TROIS", dernier_envoi)
+
+            # 7. Observations seules sans réduction du fil : message honnête sans faux succès
+            boucle._observations = ["o1", "o2", "o3", "o4", "o5"]
+            reconst_avant = modele.reconstructions
+            app.query_one("#saisie").load_text("/compress 3")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertEqual(len(boucle._observations), 3)
+            self.assertEqual(modele.reconstructions, reconst_avant)
+            self.assertIn("fil de conversation inchangé", " ".join(self._salon(app).split()))
+
+            # 8. /compress 0 vide le fil et les observations
+            app.query_one("#saisie").load_text("/compress 0")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertEqual(boucle._fil, [])
+            self.assertEqual(boucle._observations, [])
+            self.assertEqual(modele.reconstructions, reconst_avant + 1)
+
+            # 9. Aucun mot de la source dans les sorties visibles de /context et /compress
+            import lexique
+            salon_bas = self._salon(app).casefold()
+            for mot in lexique.MOTS_DE_LA_SOURCE:
+                self.assertNotIn(mot.casefold(), salon_bas, mot)
+
+    async def test_isolation_new_resume_undo_rewind_et_btw(self):
+        from golem import HarnaisKabbalistique, Inscription
+        from outils import construire_vases
+        from ui import GolemConversation
+
+        class ModelePersistantEspion:
+            def __init__(self, reponses, reponses_isolees):
+                self._persistant = True
+                self._reponses = list(reponses)
+                self._reponses_isolees = list(reponses_isolees)
+                self.appels = []
+                self.appels_isoles = []
+                self.reconstructions = 0
+
+            def prier(self, messages):
+                self.appels.append([dict(m) for m in messages])
+                return self._reponses.pop(0)
+
+            def prier_isole(self, messages):
+                self.appels_isoles.append([dict(m) for m in messages])
+                return self._reponses_isolees.pop(0)
+
+            def reconstruire_contexte(self):
+                self.reconstructions += 1
+
+        dossier = Path(tempfile.mkdtemp(prefix="golem-ui-isol-"))
+        harnais = HarnaisKabbalistique(
+            Inscription(portee="test", permissions=["lire"], duree="test", proprietaire="client"),
+        )
+        modele = ModelePersistantEspion(
+            reponses=[
+                "FIN: Réponse Alpha 1",
+                "FIN: Réponse Alpha 2 (à annuler)",
+                "FIN: Réponse après undo",
+                "FIN: Réponse Beta neuve",
+                "FIN: Réponse sur reprise Alpha",
+            ],
+            reponses_isolees=["FIN: Réponse annexe éphémère"],
+        )
+        boucle = BoucleAgent(
+            harnais, modele, construire_vases(dossier, lambda: modele),
+            journal=lambda ligne: None,
+        )
+        app = GolemConversation(boucle, harnais, dossier / "etat.json", "espion")
+        async with app.run_test(size=(110, 34)) as pilot:
+            # Session Alpha : 2 échanges
+            app.query_one("#saisie").load_text("/title Session Alpha")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+
+            for txt in ("FAIT-ALPHA-1", "CONSIGNE-PERIMEE-ALPHA-2"):
+                app.query_one("#saisie").load_text(txt)
+                await pilot.pause()
+                app.action_envoyer()
+                await pilot.pause(0.05)
+            self.assertEqual(len(boucle._fil), 4)
+
+            # /btw utilise prier_isole sans toucher ni à _fil ni à prier()
+            fil_avant_btw = list(boucle._fil)
+            nb_appels_avant = len(modele.appels)
+            app.query_one("#saisie").load_text("/btw Question annexe secrète")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause(0.05)
+            self.assertEqual(len(modele.appels), nb_appels_avant)
+            self.assertEqual(len(modele.appels_isoles), 1)
+            self.assertEqual(boucle._fil, fil_avant_btw)
+            self.assertIn("Réponse annexe éphémère", self._salon(app))
+
+            # /undo annule CONSIGNE-PERIMEE-ALPHA-2 dans _fil et réinitialise le modèle
+            reconst_avant = modele.reconstructions
+            app.query_one("#saisie").load_text("/undo")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertEqual(modele.reconstructions, reconst_avant + 1)
+            fil_txt = "\n".join(m["content"] for m in boucle._fil)
+            self.assertIn("FAIT-ALPHA-1", fil_txt)
+            self.assertNotIn("CONSIGNE-PERIMEE-ALPHA-2", fil_txt)
+            self.assertNotIn("Réponse annexe éphémère", fil_txt)
+
+            # L'appel suivant ne reçoit plus la consigne annulée
+            app.query_one("#saisie").load_text("Nouveau tour Alpha")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause(0.05)
+            envoi_apres_undo = "\n".join(m["content"] for m in modele.appels[-1])
+            self.assertNotIn("CONSIGNE-PERIMEE-ALPHA-2", envoi_apres_undo)
+            self.assertIn("FAIT-ALPHA-1", envoi_apres_undo)
+
+            # /new sauvegarde Alpha, vide _fil et isole totalement la session Beta
+            reconst_avant = modele.reconstructions
+            app.query_one("#saisie").load_text("/new Session Beta")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertEqual(boucle._fil, [])
+            self.assertEqual(modele.reconstructions, reconst_avant + 1)
+
+            app.query_one("#saisie").load_text("FAIT-BETA-UNIQUE")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause(0.05)
+            envoi_beta = "\n".join(m["content"] for m in modele.appels[-1])
+            self.assertNotIn("FAIT-ALPHA-1", envoi_beta)
+            self.assertIn("FAIT-BETA-UNIQUE", envoi_beta)
+
+            # /resume Session Alpha recharge le fil d'Alpha sans fuite de Beta
+            reconst_avant = modele.reconstructions
+            app.query_one("#saisie").load_text("/resume Session Alpha")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertEqual(modele.reconstructions, reconst_avant + 1)
+            fil_alpha = "\n".join(m["content"] for m in boucle._fil)
+            self.assertIn("FAIT-ALPHA-1", fil_alpha)
+            self.assertNotIn("FAIT-BETA-UNIQUE", fil_alpha)
+
+            app.query_one("#saisie").load_text("Suite sur Alpha")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause(0.05)
+            envoi_reprise = "\n".join(m["content"] for m in modele.appels[-1])
+            self.assertIn("FAIT-ALPHA-1", envoi_reprise)
+            self.assertNotIn("FAIT-BETA-UNIQUE", envoi_reprise)
+
+            # /rewind 1 vide _fil et réinitialise le modèle
+            reconst_avant = modele.reconstructions
+            app.query_one("#saisie").load_text("/rewind 1")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertEqual(boucle._fil, [])
+            self.assertEqual(modele.reconstructions, reconst_avant + 1)
+
+    async def test_resume_ancienne_session_sans_cle_fil_et_btw_refus_si_non_isolable(self):
+        import json
+        from golem import HarnaisKabbalistique, Inscription
+        from outils import construire_vases
+        from ui import GolemConversation
+
+        class ModelePersistantSansIsolation:
+            def __init__(self):
+                self._persistant = True
+                self.appels = []
+                self.fermetures = 0
+
+            def prier(self, messages):
+                self.appels.append([dict(m) for m in messages])
+                return "FIN: ok"
+
+            def fermer(self):
+                self.fermetures += 1
+
+        dossier = Path(tempfile.mkdtemp(prefix="golem-ui-legacy-"))
+        sessions_dir = dossier / "sessions"
+        sessions_dir.mkdir(parents=True)
+        # Ancienne session sauvegardée sans clé "fil"
+        (sessions_dir / "ancienne.json").write_text(json.dumps({
+            "id": "ancienne",
+            "titre": "Ancienne Session",
+            "maj": "2026-12-20T10:00:00",
+            "messages": 2,
+            "meta": {},
+            "historique": [
+                {"type": "utilisateur", "texte": "Question historique"},
+                {"type": "reponse", "texte": "Réponse historique"},
+                {"type": "utilisateur", "texte": "/btw annexe"},
+                {"type": "reponse", "texte": "Réponse éphémère", "ephemere": True},
+            ],
+        }), encoding="utf-8")
+
+        harnais = HarnaisKabbalistique(
+            Inscription(portee="test", permissions=["lire"], duree="test", proprietaire="client"),
+        )
+        modele = ModelePersistantSansIsolation()
+        boucle = BoucleAgent(
+            harnais, modele, construire_vases(dossier, lambda: modele),
+            journal=lambda ligne: None,
+        )
+        boucle._fil = [{"role": "user", "content": "RESIDU-AUTRE-SESSION"}]
+        app = GolemConversation(boucle, harnais, dossier / "etat.json", "espion")
+        async with app.run_test(size=(110, 34)) as pilot:
+            # 1. /resume reconstruit _fil depuis historique (sans résidu ni éphémère) et ferme le modèle
+            app.query_one("#saisie").load_text("/resume ancienne")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause()
+            self.assertEqual(modele.fermetures, 1)
+            self.assertEqual(boucle._fil, [
+                {"role": "user", "content": "Question historique"},
+                {"role": "assistant", "content": "Réponse historique"},
+            ])
+
+            # 2. /btw sur session persistante sans prier_isole échoue proprement sans appeler prier() ni muter _fil
+            fil_avant = list(boucle._fil)
+            app.query_one("#saisie").load_text("/btw Test refus isolation")
+            await pilot.pause()
+            app.action_envoyer()
+            await pilot.pause(0.05)
+            self.assertEqual(modele.appels, [])
+            self.assertEqual(boucle._fil, fil_avant)
+            self.assertIn("non prise en charge", " ".join(self._salon(app).split()))
 
     @staticmethod
     def _texte(app, selector):
