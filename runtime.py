@@ -1115,8 +1115,15 @@ class BoucleAgent:
                 self._sur_permission = _les_deux
 
 
-    def _prier_modele(self, messages: list[dict]) -> str:
-        """Appelle `modele.prier`, en lui passant `sur_delta` s'il le supporte."""
+    def _prier_modele(self, messages: list[dict], *, isole: bool = False) -> str:
+        """Appelle `modele.prier`, ou `prier_isole` pour un tour éphémère sur session persistante."""
+        if isole and getattr(self.modele, "_persistant", False):
+            prier_isole = getattr(self.modele, "prier_isole", None)
+            if not callable(prier_isole):
+                raise ModeleError(
+                    "Question annexe isolée non prise en charge sur cette session persistante."
+                )
+            return prier_isole(messages)
         if self._sur_delta is not None:
             try:
                 sig = inspect.signature(self.modele.prier)
@@ -1157,8 +1164,13 @@ class BoucleAgent:
 
     # ── La boucle ─────────────────────────────────────────────────
 
-    def tourner(self, tache: str) -> RapportBoucle:
-        """Faire tourner la boucle sur une tâche, jusqu'à FIN ou à l'échec."""
+    def tourner(self, tache: str, *, ephemere: bool = False) -> RapportBoucle:
+        """Faire tourner la boucle sur une tâche, jusqu'à FIN ou à l'échec.
+
+        Quand `ephemere=True` (ex. `/btw`), la boucle lit le fil principal en
+        lecture seule, n'y inscrit pas l'échange, restaure les observations et
+        isole l'appel si la session modèle est persistante.
+        """
         golem = self.harnais.golem
         if golem.statut == StatutGolem.RETOUR:
             raise RuntimeError(
@@ -1172,6 +1184,8 @@ class BoucleAgent:
         if golem.statut == StatutGolem.FORME:
             golem.activer()  # la mission est le Nom qui active le golem
 
+        anciennes_obs = list(self._observations) if ephemere else None
+        ancienne_tache = self._tache_courante if ephemere else None
         self._observations = []  # un tour se juge sur ses preuves propres
         self._tache_courante = tache
         messages: list[dict] = (
@@ -1179,112 +1193,118 @@ class BoucleAgent:
             + list(self._fil)
             + [{"role": "user", "content": tache}]
         )
-        for tour in range(1, self.max_tours + 1):
-            if self.retrait_actif:
-                # Protéger la tâche et tous les appels et résultats de cette exécution.
-                reduction = Retrait(self.seuil_debordement, garder=1 + 2 * (tour - 1))
-                resultat = reduction.retirer(messages)
-                if reduction.doit_retirer(resultat.messages):
-                    return self._echouer(tour, "La demande et ses résultats dépassent "
-                                        "le budget de contexte disponible.", "gevurah")
-                if resultat.jetes:
-                    messages = resultat.messages
-                    try:
-                        if self.resume_actif or self.extraction_active:
-                            isole = getattr(self.modele, "prier_isole", None)
-                            if isole is None and isinstance(self.modele, (ModeleSimule, ModeleAPI)):
-                                isole = self.modele.prier
-                            if not self.extraction_active and isole is None:
-                                raise SyntheseInvalide("Synthèse isolée non prise en charge.")
-                            messages = reinserer(messages, resultat.jetes_messages,
-                                                reduction.limite_utilisable, isole,
-                                                self.extraction_active)
-                        reconstruire = getattr(self.modele, "reconstruire_contexte", None)
-                        if reconstruire is not None:
-                            reconstruire()
-                    except SyntheseInvalide as exc:
-                        return self._echouer(tour, str(exc), "gevurah")
-                    except (ModeleError, TimeoutError, OSError):
-                        return self._echouer(tour, "Réduction du contexte impossible.", "gevurah")
+        try:
+            for tour in range(1, self.max_tours + 1):
+                if self.retrait_actif:
+                    # Protéger la tâche et tous les appels et résultats de cette exécution.
+                    reduction = Retrait(self.seuil_debordement, garder=1 + 2 * (tour - 1))
+                    resultat = reduction.retirer(messages)
+                    if reduction.doit_retirer(resultat.messages):
+                        return self._echouer(tour, "La demande et ses résultats dépassent "
+                                            "le budget de contexte disponible.", "gevurah")
+                    if resultat.jetes:
+                        messages = resultat.messages
+                        try:
+                            if self.resume_actif or self.extraction_active:
+                                isole = getattr(self.modele, "prier_isole", None)
+                                if isole is None and isinstance(self.modele, (ModeleSimule, ModeleAPI)):
+                                    isole = self.modele.prier
+                                if not self.extraction_active and isole is None:
+                                    raise SyntheseInvalide("Synthèse isolée non prise en charge.")
+                                messages = reinserer(messages, resultat.jetes_messages,
+                                                    reduction.limite_utilisable, isole,
+                                                    self.extraction_active)
+                            if not ephemere:
+                                reconstruire = getattr(self.modele, "reconstruire_contexte", None)
+                                if reconstruire is not None:
+                                    reconstruire()
+                        except SyntheseInvalide as exc:
+                            return self._echouer(tour, str(exc), "gevurah")
+                        except (ModeleError, TimeoutError, OSError):
+                            return self._echouer(tour, "Réduction du contexte impossible.", "gevurah")
+                        self._journaler(
+                            f"[tour {tour}] {lexique_retrait()} : {resultat.jetes} "
+                            f"anciens messages jetés, pression "
+                            f"{resultat.pression_avant} -> {reduction.pression(messages)}"
+                        )
+                self._journaler(f"[tour {tour}] demande au modèle")
+                try:
+                    reponse = self._prier_modele(messages, isole=ephemere)
+                except ModeleError as exc:
+                    self._journaler(f"[tour {tour}] échec : {exc}")
+                    return self._echouer(tour, str(exc), "gevurah")
+                self._journaler(f"[tour {tour}] le modèle répond : {_couper(reponse)}")
+
+                # Le débordement : trop de lumière pour le vessel.
+                contexte = sum(len(str(m.get("content", ""))) for m in messages)
+                if golem.deborde(contexte / self.seuil_debordement):
                     self._journaler(
-                        f"[tour {tour}] {lexique_retrait()} : {resultat.jetes} "
-                        f"anciens messages jetés, pression "
-                        f"{resultat.pression_avant} -> {reduction.pression(messages)}"
+                        f"[tour {tour}] débordement : {contexte} > "
+                        f"{self.seuil_debordement} ; alignement interrompu"
                     )
-            self._journaler(f"[tour {tour}] demande au modèle")
-            try:
-                reponse = self._prier_modele(messages)
-            except ModeleError as exc:
-                self._journaler(f"[tour {tour}] échec : {exc}")
-                return self._echouer(tour, str(exc), "gevurah")
-            self._journaler(f"[tour {tour}] le modèle répond : {_couper(reponse)}")
-
-            # Le débordement : trop de lumière pour le vessel.
-            contexte = sum(len(str(m.get("content", ""))) for m in messages)
-            if golem.deborde(contexte / self.seuil_debordement):
-                self._journaler(
-                    f"[tour {tour}] débordement : {contexte} > "
-                    f"{self.seuil_debordement} ; alignement interrompu"
-                )
-                self.harnais.deveikut.se_detache()
-                self._debordements += 1
-                # Niveau 6 : le vessel se répare tout seul, et le tikkun
-                # élargit le vessel pour tenir la lumière du tour suivant.
-                # La boucle absorbe le débordement au lieu de s'arrêter.
-                self.tikkun_du_vessel()
-                self.seuil_debordement = int(self.seuil_debordement * 1.5)
-                self._journaler(
-                    f"[tour {tour}] contexte étendu : place trouvée jusqu’à "
-                    f"{int(self.seuil_debordement)}, capacité et mémoire rectifiées"
-                )
-
-            if reponse.startswith("FIN:"):
-                return self._clore(tour, reponse[len("FIN:"):].strip())
-
-            if reponse.startswith("OUTIL:"):
-                nom, args, erreur = self._analyser_appel(reponse[len("OUTIL:"):])
-                if erreur is not None:
-                    observation = erreur
-                elif nom not in self.outils.noms():
-                    observation = (
-                        f"outil inconnu : « {nom} ». Ce que le golem sait "
-                        f"faire : {', '.join(self.outils.noms())}"
-                    )
-                    self._journaler(f"[tour {tour}] golem : {observation}")
-                elif not golem.peut(nom):
-                    observation = (
-                        f"permission refusée : « {nom} » n’est pas dans la "
-                        f"constitution du golem"
-                    )
-                    self._journaler(f"[tour {tour}] golem : {observation}")
-                elif self._refuse(nom, args):
-                    observation = ("permission refusée "
-                                   f"par le client : {nom}")
+                    self.harnais.deveikut.se_detache()
+                    self._debordements += 1
+                    # Niveau 6 : le vessel se répare tout seul, et le tikkun
+                    # élargit le vessel pour tenir la lumière du tour suivant.
+                    # La boucle absorbe le débordement au lieu de s'arrêter.
+                    self.tikkun_du_vessel()
+                    self.seuil_debordement = int(self.seuil_debordement * 1.5)
                     self._journaler(
-                        f"[tour {tour}] client : "
-                        f"{observation}")
-                else:
-                    try:
-                        observation = self.outils.appeler(nom, args)
-                    except Exception as exc:  # erreur de l'outil, pas de la boucle
-                        observation = f"erreur de l'outil : {exc}"
-                    self._observations.append(observation)
-                    self._journaler(f"[tour {tour}] outil {nom} : {_couper(observation)}")
-                messages.append({"role": "assistant", "content": reponse})
-                messages.append({"role": "user", "content": f"OBSERVATION: {observation}"})
-                continue
+                        f"[tour {tour}] contexte étendu : place trouvée jusqu’à "
+                        f"{int(self.seuil_debordement)}, capacité et mémoire rectifiées"
+                    )
 
-            # Ni OUTIL ni FIN : le texte brut est pris pour une réponse finale.
-            self._journaler(
-                f"[tour {tour}] réponse finale sans marqueur"
+                if reponse.startswith("FIN:"):
+                    return self._clore(tour, reponse[len("FIN:"):].strip(), ephemere=ephemere)
+
+                if reponse.startswith("OUTIL:"):
+                    nom, args, erreur = self._analyser_appel(reponse[len("OUTIL:"):])
+                    if erreur is not None:
+                        observation = erreur
+                    elif nom not in self.outils.noms():
+                        observation = (
+                            f"outil inconnu : « {nom} ». Ce que le golem sait "
+                            f"faire : {', '.join(self.outils.noms())}"
+                        )
+                        self._journaler(f"[tour {tour}] golem : {observation}")
+                    elif not golem.peut(nom):
+                        observation = (
+                            f"permission refusée : « {nom} » n’est pas dans la "
+                            f"constitution du golem"
+                        )
+                        self._journaler(f"[tour {tour}] golem : {observation}")
+                    elif self._refuse(nom, args):
+                        observation = ("permission refusée "
+                                       f"par le client : {nom}")
+                        self._journaler(
+                            f"[tour {tour}] client : "
+                            f"{observation}")
+                    else:
+                        try:
+                            observation = self.outils.appeler(nom, args)
+                        except Exception as exc:  # erreur de l'outil, pas de la boucle
+                            observation = f"erreur de l'outil : {exc}"
+                        self._observations.append(observation)
+                        self._journaler(f"[tour {tour}] outil {nom} : {_couper(observation)}")
+                    messages.append({"role": "assistant", "content": reponse})
+                    messages.append({"role": "user", "content": f"OBSERVATION: {observation}"})
+                    continue
+
+                # Ni OUTIL ni FIN : le texte brut est pris pour une réponse finale.
+                self._journaler(
+                    f"[tour {tour}] réponse finale sans marqueur"
+                )
+                return self._clore(tour, reponse.strip(), ephemere=ephemere)
+
+            return self._echouer(
+                self.max_tours, "maximum de tours atteint sans FIN", "netzach"
             )
-            return self._clore(tour, reponse.strip())
+        finally:
+            if ephemere:
+                self._observations = anciennes_obs if anciennes_obs is not None else []
+                self._tache_courante = ancienne_tache
 
-        return self._echouer(
-            self.max_tours, "maximum de tours atteint sans FIN", "netzach"
-        )
-
-    def _clore(self, tour: int, texte: str) -> RapportBoucle:
+    def _clore(self, tour: int, texte: str, *, ephemere: bool = False) -> RapportBoucle:
         """Clore la boucle : la FIN est une promesse, le capteur la juge.
 
         Une FIN tenue rend le rapport terminé. Une FIN refusée par le capteur
@@ -1296,7 +1316,8 @@ class BoucleAgent:
         verdict = self.capteur.verifier(texte, self._observations)
         if verdict.tenu:
             self._journaler(f"[tour {tour}] fin acceptée")
-            self._garder(self._tache_courante or "", texte)
+            if not ephemere:
+                self._garder(self._tache_courante or "", texte)
             return self._rapport(termine=True, reponse=texte, tours=tour)
         motifs = " ; ".join(verdict.motifs)
         self._journaler(f"[tour {tour}] la fin est refusée : {motifs}")

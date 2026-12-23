@@ -186,16 +186,39 @@ def detecter_branche_git(dossier: Path | None = None) -> str:
     return ""
 
 
-def calculer_pourcentage_contexte(boucle) -> int:
-    """Estime le taux d'occupation réel du contexte (0 à 100 %)."""
+def mesurer_contexte(boucle) -> dict[str, int]:
+    """Mesure les composantes locales du contexte envoyé au modèle."""
     seuil = max(1, int(getattr(boucle, "seuil_debordement", 20000) or 20000))
+    fil = getattr(boucle, "_fil", []) or []
+    taille_fil = sum(
+        len(str(m.get("content", ""))) for m in fil if isinstance(m, dict)
+    )
     observations = getattr(boucle, "_observations", []) or []
     taille_obs = sum(len(str(o)) for o in observations)
     try:
         taille_base = len(boucle.prompt_constitution())
     except Exception:
         taille_base = 1200
-    pct = int(round(((taille_base + taille_obs) / seuil) * 100))
+    return {
+        "seuil": seuil,
+        "base": taille_base,
+        "fil": taille_fil,
+        "nb_fil": len(fil),
+        "observations": taille_obs,
+        "nb_observations": len(observations),
+        "prochain_appel": taille_base + taille_fil,
+    }
+
+
+def calculer_pourcentage_contexte(boucle, *, inclure_observations: bool = True) -> int:
+    """Estime le taux d'occupation réel du contexte (1 à 100 %).
+
+    Inclut la base système, le fil de conversation réellement renvoyé au modèle
+    et, pendant un tour en cours (ou par défaut), les observations d'outils.
+    """
+    m = mesurer_contexte(boucle)
+    total = m["prochain_appel"] + (m["observations"] if inclure_observations else 0)
+    pct = int(round((total / m["seuil"]) * 100))
     return max(1, min(100, pct))
 
 
@@ -1328,7 +1351,7 @@ class GolemConversation(App):
 
         # Préférences et suivi de session (persistés dans data/config.json et data/sessions/)
         cfg = _config.charger_config(self.chemin_etat.parent)
-        self._session_id = datetime.now().strftime("%Y%m%d-%H%M%S")
+        self._session_id = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         self._session_titre = ""
         self._personality = str(cfg.get("personality", "") or "")
         self._fast = bool(cfg.get("fast", False))
@@ -1476,6 +1499,10 @@ class GolemConversation(App):
                 f"\n[{p['err']}][b]✗[/b] La course n'a pas abouti[/] "
                 f"[{p['muted']}]({entree['tours']} tours)[/]\n"
             )
+            if entree.get("echec"):
+                salon.write(
+                    f"[{p['muted']}]{escape(str(entree['echec']))}[/]\n"
+                )
             if entree.get("debordement"):
                 salon.write(
                     f"[{p['muted']}]Le contexte était trop plein ; il a été réparé, "
@@ -1547,7 +1574,13 @@ class GolemConversation(App):
             return texte
         return "\n".join(entetes) + "\n\n" + texte
 
-    def _envoyer_prompt(self, texte: str, *, enregistrer_dernier: bool = True) -> None:
+    def _envoyer_prompt(
+        self,
+        texte: str,
+        *,
+        enregistrer_dernier: bool = True,
+        ephemere: bool = False,
+    ) -> None:
         if enregistrer_dernier:
             self._dernier_prompt = texte
         self._stats_chars_in += len(texte)
@@ -1559,10 +1592,10 @@ class GolemConversation(App):
         self._debut_tour = time.monotonic()
         self._texte_etat("réfléchit…")
         if self.is_headless:
-            self._tourner(prompt_eff)
+            self._tourner(prompt_eff, ephemere=ephemere)
         else:
             self._worker_tour = self.run_worker(
-                functools.partial(self._tourner, prompt_eff),
+                functools.partial(self._tourner, prompt_eff, ephemere=ephemere),
                 thread=True,
                 exclusive=True,
             )
@@ -1597,6 +1630,77 @@ class GolemConversation(App):
         etat = "activé" if activer else "désactivé"
         return True, f"outil `{nom}` ({etiquette_outil(nom)}) {etat}"
 
+    def _reinitialiser_session_modele(self) -> None:
+        """Invalide toute session modèle chaude pour repartir sur la projection locale."""
+        modele = getattr(self.boucle, "modele", None)
+        if modele is None:
+            return
+        reconstruire = getattr(modele, "reconstruire_contexte", None)
+        if callable(reconstruire):
+            try:
+                reconstruire()
+                return
+            except Exception:
+                pass
+        fermer = getattr(modele, "fermer", None)
+        if callable(fermer):
+            try:
+                fermer()
+            except Exception:
+                pass
+
+    def _reconstruire_fil_depuis_historique(self) -> list[dict[str, str]]:
+        """Reconstruit `boucle._fil` à partir des échanges non éphémères du salon."""
+        fil: list[dict[str, str]] = []
+        question_en_attente: str | None = None
+        derniere_question: str | None = None
+        for entree in self._historique_salon:
+            if entree.get("ephemere"):
+                continue
+            kind = entree.get("type")
+            if kind == "utilisateur":
+                txt = str(entree.get("texte", "")).strip()
+                if not txt:
+                    continue
+                if txt.startswith("/"):
+                    cmd = txt.split(None, 1)[0].lower()
+                    if cmd in {"/retry", "/relancer"} and derniere_question:
+                        question_en_attente = derniere_question
+                else:
+                    question_en_attente = txt
+            elif kind == "reponse":
+                rep = str(entree.get("texte", "")).strip()
+                if question_en_attente and rep:
+                    fil.append({"role": "user", "content": question_en_attente})
+                    fil.append({"role": "assistant", "content": rep})
+                    derniere_question = question_en_attente
+                    question_en_attente = None
+        limite = max(0, int(getattr(self.boucle, "LIMITE_FIL", 24) or 24))
+        return fil[-limite:] if limite else []
+
+    def _synchroniser_contexte_boucle(
+        self,
+        fil: list[dict[str, str]] | None = None,
+    ) -> None:
+        """Aligne `boucle._fil`, vide `_observations` et invalide la session modèle."""
+        limite = max(0, int(getattr(self.boucle, "LIMITE_FIL", 24) or 24))
+        if fil is None:
+            nouveau_fil = self._reconstruire_fil_depuis_historique()
+        else:
+            nouveau_fil = [
+                {"role": str(m.get("role", "")), "content": str(m.get("content", ""))}
+                for m in fil
+                if isinstance(m, dict) and m.get("role") and "content" in m
+            ]
+            nouveau_fil = nouveau_fil[-limite:] if limite else []
+        if isinstance(getattr(self.boucle, "_fil", None), list):
+            self.boucle._fil[:] = nouveau_fil
+        else:
+            self.boucle._fil = nouveau_fil
+        if isinstance(getattr(self.boucle, "_observations", None), list):
+            self.boucle._observations.clear()
+        self._reinitialiser_session_modele()
+
     def _sauvegarder_session_courante(self) -> None:
         echanges = [
             e for e in self._historique_salon
@@ -1610,6 +1714,7 @@ class GolemConversation(App):
                 if e.get("type") == "utilisateur" and not str(e.get("texte", "")).startswith("/"):
                     titre = str(e.get("texte", ""))[:60]
                     break
+        fil_courant = getattr(self.boucle, "_fil", None)
         _config.sauvegarder_session(
             self.chemin_etat.parent,
             self._session_id,
@@ -1622,6 +1727,7 @@ class GolemConversation(App):
                 "goal": self._goal,
                 "tours": self._stats_tours,
             },
+            fil=list(fil_courant) if isinstance(fil_courant, list) else None,
         )
 
     def _ouvrir_selecteur_effort(self) -> None:
@@ -1668,23 +1774,20 @@ class GolemConversation(App):
             return
         if nom == "new":
             self._sauvegarder_session_courante()
-            self._session_id = datetime.now().strftime("%Y%m%d-%H%M%S")
+            self._session_id = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             self._session_titre = args.strip()
             self._historique_salon = []
             self._actions_tour = []
             self._tampon_flux = ""
+            self._dernier_prompt = ""
+            self._derniere_reponse = ""
             self._masquer_flux()
-            if isinstance(getattr(self.boucle, "_observations", None), list):
-                self.boucle._observations.clear()
-            if hasattr(self.boucle.modele, "fermer"):
-                try:
-                    self.boucle.modele.fermer()
-                except Exception:
-                    pass
+            self._synchroniser_contexte_boucle(fil=[])
             self.query_one("#salon", RichLog).clear()
             self._ajouter_entree({"type": "bienvenue"})
             if self._session_titre:
                 self._ajouter_entree({"type": "note", "texte": f"nouvelle session : {self._session_titre}"})
+            self._maj_chrome()
             self._texte_etat("session remise à neuf")
             return
         if nom == "redraw":
@@ -1741,6 +1844,8 @@ class GolemConversation(App):
             self._session_id = str(trouvee.get("id", self._session_id))
             self._session_titre = str(trouvee.get("titre", ""))
             self._historique_salon = list(trouvee.get("historique", []))
+            fil_sauve = trouvee.get("fil") if isinstance(trouvee.get("fil"), list) else None
+            self._synchroniser_contexte_boucle(fil=fil_sauve)
             self._reconstruire_salon()
             self._maj_chrome()
             self._ajouter_entree({
@@ -1796,6 +1901,7 @@ class GolemConversation(App):
             self._envoyer_prompt(
                 f"[Question annexe rapide, réponds en 3 lignes max sans modifier de fichier] {args.strip()}",
                 enregistrer_dernier=False,
+                ephemere=True,
             )
             return
         if nom == "goal":
@@ -1995,7 +2101,9 @@ class GolemConversation(App):
             })
             return
         if nom == "status":
-            pct = calculer_pourcentage_contexte(self.boucle)
+            pct = calculer_pourcentage_contexte(
+                self.boucle, inclure_observations=self._occupe
+            )
             nb_outils = self._compter_outils()
             nb_mem = self._compter_memoires()
             fournisseur = self.fournisseur_id or "auto"
@@ -2018,21 +2126,23 @@ class GolemConversation(App):
             })
             return
         if nom == "context":
-            pct = calculer_pourcentage_contexte(self.boucle)
-            seuil = getattr(self.boucle, "seuil_debordement", 20000)
-            obs = getattr(self.boucle, "_observations", []) or []
-            taille_obs = sum(len(str(o)) for o in obs)
-            try:
-                taille_sys = len(self.boucle.prompt_constitution())
-            except Exception:
-                taille_sys = 0
+            m = mesurer_contexte(self.boucle)
+            pct = calculer_pourcentage_contexte(
+                self.boucle, inclure_observations=self._occupe
+            )
+            statut_obs = (
+                "du tour en cours"
+                if self._occupe
+                else "du dernier tour, réinitialisées au prochain appel"
+            )
             self._ajouter_entree({
                 "type": "info",
                 "texte": (
-                    f"**Contexte ({pct}% utilisé)**\n"
-                    f"- Base système : {taille_sys} caractères\n"
-                    f"- Observations d'outils ({len(obs)}) : {taille_obs} caractères\n"
-                    f"- Capacité courante : {seuil} caractères (tape `/compress` pour alléger)"
+                    f"**Contexte ({pct}% utilisé avant la prochaine demande)**\n"
+                    f"- Base système : {m['base']} caractères\n"
+                    f"- Fil de conversation ({m['nb_fil']} message(s)) : {m['fil']} caractères\n"
+                    f"- Observations d'outils ({m['nb_observations']}, {statut_obs}) : {m['observations']} caractères\n"
+                    f"- Total envoyé au prochain appel (hors prochaine demande) : {m['prochain_appel']} / {m['seuil']} caractères (tape `/compress` pour réduire le fil)"
                 ),
             })
             return
@@ -2094,20 +2204,49 @@ class GolemConversation(App):
             garder = 3
             for m in morceaux:
                 if m.isdigit():
-                    garder = max(1, int(m))
-            obs = getattr(self.boucle, "_observations", []) or []
+                    garder = max(0, int(m))
             if preview:
-                self._ajouter_entree({
-                    "type": "note",
-                    "texte": f"aperçu : {len(obs)} observation(s) réduites à {min(len(obs), garder)}",
-                })
+                ap = _cmd.apercu_compaction_contexte(self.boucle, garder=garder)
+                gain = ap["chars_avant"] - ap["chars_apres"]
+                if ap["fil_apres"] < ap["fil_avant"]:
+                    txt = (
+                        f"aperçu : fil réduit de {ap['fil_avant']} → {ap['fil_apres']} message(s) "
+                        f"({gain} caractères libérés pour le prochain appel)"
+                    )
+                else:
+                    txt = (
+                        f"aperçu : fil inchangé ({ap['fil_avant']} message(s), "
+                        f"sous la limite de {garder} échange(s))"
+                    )
+                if ap["obs_apres"] < ap["obs_avant"]:
+                    txt += f" · observations locales {ap['obs_avant']} → {ap['obs_apres']}"
+                self._ajouter_entree({"type": "note", "texte": txt})
                 return
-            avant, apres = _cmd.compacter_observations(self.boucle, garder=garder)
+            res = _cmd.compacter_contexte(self.boucle, garder=garder)
             self._maj_chrome()
-            self._ajouter_entree({
-                "type": "note",
-                "texte": f"contexte compacté : {avant} → {apres} observation(s) conservée(s)",
-            })
+            if res["fil_modifie"]:
+                gain = int(res["chars_avant"]) - int(res["chars_apres"])
+                msg = (
+                    f"contexte compacté : fil réduit de {res['fil_avant']} → {res['fil_apres']} "
+                    f"message(s) ({gain} caractères libérés pour le prochain appel)"
+                )
+                if res["session_reinitialisee"]:
+                    msg += " · session modèle réinitialisée"
+                if int(res["obs_apres"]) < int(res["obs_avant"]):
+                    msg += f" · observations {res['obs_avant']} → {res['obs_apres']}"
+            elif int(res["obs_apres"]) < int(res["obs_avant"]):
+                msg = (
+                    f"fil de conversation inchangé ({res['fil_avant']} message(s), "
+                    f"sous la limite de {garder} échange(s)) · "
+                    f"observations locales réduites de {res['obs_avant']} → {res['obs_apres']} "
+                    "(déjà réinitialisées au prochain appel)"
+                )
+            else:
+                msg = (
+                    f"rien à compacter : le fil contient {res['fil_avant']} message(s) "
+                    f"(limite : {garder} échange(s))"
+                )
+            self._ajouter_entree({"type": "note", "texte": msg})
             return
         if nom == "tools":
             morceaux = args.strip().split()
@@ -2276,7 +2415,9 @@ class GolemConversation(App):
                 if e.get("type") == "utilisateur" and not str(e.get("texte", "")).startswith("/"):
                     dernier_txt = str(e.get("texte", ""))
                     retires += 1
+            self._synchroniser_contexte_boucle()
             self._reconstruire_salon()
+            self._maj_chrome()
             if dernier_txt:
                 self.query_one("#saisie", TextArea).load_text(dernier_txt)
                 self._ajouter_entree({"type": "note", "texte": f"{retires} échange(s) annulé(s), texte replacé dans la saisie"})
@@ -2304,7 +2445,9 @@ class GolemConversation(App):
                 return
             pos, txt = prompts_idx[num - 1]
             self._historique_salon = self._historique_salon[:pos]
+            self._synchroniser_contexte_boucle()
             self._reconstruire_salon()
+            self._maj_chrome()
             self.query_one("#saisie", TextArea).load_text(txt)
             self._ajouter_entree({"type": "note", "texte": f"revenu au message n°{num}, prêt à modifier"})
             return
@@ -2512,19 +2655,19 @@ class GolemConversation(App):
             self._texte_etat("échec mise à jour")
             self.query_one("#saisie", TextArea).focus()
 
-    def _tourner(self, texte: str) -> None:
+    def _tourner(self, texte: str, *, ephemere: bool = False) -> None:
         """Le tour complet de la boucle, hors thread principal."""
         try:
-            rapport = self.boucle.tourner(texte)
+            rapport = self.boucle.tourner(texte, ephemere=ephemere)
         except ModeleError as exc:
-            self._emettre(self._clore_tour, None, f"échec : {exc}")
+            self._emettre(self._clore_tour, None, f"échec : {exc}", ephemere)
             return
         except Exception as exc:  # filet : le salon ne meurt jamais sur un tour
-            self._emettre(self._clore_tour, None, str(exc))
+            self._emettre(self._clore_tour, None, str(exc), ephemere)
             return
-        self._emettre(self._clore_tour, rapport, None)
+        self._emettre(self._clore_tour, rapport, None, ephemere)
 
-    def _clore_tour(self, rapport, erreur: str | None) -> None:
+    def _clore_tour(self, rapport, erreur: str | None, ephemere: bool = False) -> None:
         self._occupe = False
         self._worker_tour = None
         self._tampon_flux = ""
@@ -2546,7 +2689,7 @@ class GolemConversation(App):
             self._ajouter_entree({"type": "erreur", "texte": erreur})
             self._texte_etat("échec")
         elif rapport is not None:
-            self._ecrire_rapport(rapport)
+            self._ecrire_rapport(rapport, ephemere=ephemere)
             self._persister()
             self._texte_etat(f"prêt · {duree_totale:.1f}s · {datetime.now():%H:%M}")
         else:
@@ -2600,18 +2743,22 @@ class GolemConversation(App):
         except Exception:
             pass
 
-    def _ecrire_rapport(self, rapport) -> None:
+    def _ecrire_rapport(self, rapport, *, ephemere: bool = False) -> None:
         """La réponse de Golem avec son rond violet, rendue proprement."""
         if rapport.termine:
             reponse = (rapport.reponse or "(réponse vide)").strip()
             self._derniere_reponse = reponse
             self._stats_chars_out += len(reponse)
-            self._ajouter_entree({"type": "reponse", "texte": reponse})
+            entree: dict[str, Any] = {"type": "reponse", "texte": reponse}
+            if ephemere:
+                entree["ephemere"] = True
+            self._ajouter_entree(entree)
         else:
             self._ajouter_entree({
                 "type": "inacheve",
                 "tours": rapport.tours,
                 "debordement": bool(rapport.debordement),
+                "echec": str(getattr(rapport, "echec", "") or ""),
             })
 
     # ── Le journal de la boucle, groupé en carte d'outils ───────
@@ -2673,7 +2820,9 @@ class GolemConversation(App):
 
     def _texte_jauge(self) -> str:
         p = self._palette()
-        pct = calculer_pourcentage_contexte(self.boucle)
+        pct = calculer_pourcentage_contexte(
+            self.boucle, inclure_observations=self._occupe
+        )
         jauge = construire_jauge_contexte(pct, p)
         if self._occupe:
             etat = f"[{p['golem']}]◌ en cours[/]"

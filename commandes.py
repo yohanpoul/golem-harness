@@ -489,11 +489,93 @@ def compacter_observations(boucle, garder: int = 3) -> tuple[int, int]:
     obs = getattr(boucle, "_observations", None)
     if not isinstance(obs, list):
         return 0, 0
+    garder = max(0, int(garder))
     avant = len(obs)
     if avant <= garder:
         return avant, avant
-    boucle._observations = obs[-garder:]
+    boucle._observations = [] if garder == 0 else obs[-garder:]
     return avant, len(boucle._observations)
+
+
+def _taille_messages_fil(fil: list) -> int:
+    return sum(len(str(m.get("content", ""))) for m in fil if isinstance(m, dict))
+
+
+def apercu_compaction_contexte(boucle, garder: int = 3) -> dict[str, int]:
+    """Calcule sans modifier ce que `/compress` retirerait du fil et des observations."""
+    garder = max(0, int(garder))
+    limite_msg = garder * 2
+    fil = getattr(boucle, "_fil", None)
+    fil_liste = fil if isinstance(fil, list) else []
+    fil_avant = len(fil_liste)
+    chars_avant = _taille_messages_fil(fil_liste)
+    if fil_avant > limite_msg:
+        retenu = [] if limite_msg == 0 else fil_liste[-limite_msg:]
+        if retenu and isinstance(retenu[0], dict) and retenu[0].get("role") == "assistant" and len(retenu) > 1:
+            retenu = retenu[1:]
+    else:
+        retenu = fil_liste
+    obs = getattr(boucle, "_observations", None)
+    obs_liste = obs if isinstance(obs, list) else []
+    return {
+        "garder": garder,
+        "fil_avant": fil_avant,
+        "fil_apres": len(retenu),
+        "chars_avant": chars_avant,
+        "chars_apres": _taille_messages_fil(retenu),
+        "obs_avant": len(obs_liste),
+        "obs_apres": min(len(obs_liste), garder),
+    }
+
+
+def compacter_contexte(boucle, garder: int = 3) -> dict[str, int | bool]:
+    """Réduit réellement le fil transmis au modèle (et les observations) puis invalide la session chaude."""
+    garder = max(0, int(garder))
+    limite_msg = garder * 2
+    fil = getattr(boucle, "_fil", None)
+    fil_avant = len(fil) if isinstance(fil, list) else 0
+    chars_avant = _taille_messages_fil(fil) if isinstance(fil, list) else 0
+    fil_modifie = False
+    if isinstance(fil, list) and fil_avant > limite_msg:
+        retenu = [] if limite_msg == 0 else fil[-limite_msg:]
+        if retenu and isinstance(retenu[0], dict) and retenu[0].get("role") == "assistant" and len(retenu) > 1:
+            retenu = retenu[1:]
+        boucle._fil = retenu
+        fil_modifie = len(retenu) < fil_avant
+    fil_apres = len(boucle._fil) if isinstance(getattr(boucle, "_fil", None), list) else 0
+    chars_apres = _taille_messages_fil(boucle._fil) if isinstance(getattr(boucle, "_fil", None), list) else 0
+
+    obs_avant, obs_apres = compacter_observations(boucle, garder=garder)
+
+    session_reinitialisee = False
+    if fil_modifie:
+        modele = getattr(boucle, "modele", None)
+        reconstruire = getattr(modele, "reconstruire_contexte", None)
+        fermer = getattr(modele, "fermer", None)
+        if callable(reconstruire):
+            try:
+                reconstruire()
+                session_reinitialisee = True
+            except Exception:
+                pass
+        elif callable(fermer):
+            try:
+                fermer()
+                session_reinitialisee = True
+            except Exception:
+                pass
+
+    return {
+        "garder": garder,
+        "fil_avant": fil_avant,
+        "fil_apres": fil_apres,
+        "chars_avant": chars_avant,
+        "chars_apres": chars_apres,
+        "obs_avant": obs_avant,
+        "obs_apres": obs_apres,
+        "fil_modifie": fil_modifie,
+        "session_reinitialisee": session_reinitialisee,
+    }
 
 
 def lister_skills_locaux(dossier_data: Path, cwd: Path | None = None) -> list[dict[str, str]]:
