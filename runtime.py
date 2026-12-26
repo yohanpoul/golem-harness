@@ -871,6 +871,7 @@ class RapportBoucle:
     debordement: bool = False
     echec: Optional[str] = None
     orchestration: Optional[dict] = None
+    outil_appele: bool = False
 
 
 @dataclass
@@ -1329,7 +1330,8 @@ class BoucleAgent:
             return
         self._fil.append({"role": "user", "content": t})
         self._fil.append({"role": "assistant", "content": reponse})
-        del self._fil[: max(0, len(self._fil) - self.LIMITE_FIL)]
+        limite = max(0, self.LIMITE_FIL // 2) * 2
+        del self._fil[: max(0, len(self._fil) - limite)]
 
     def tikkun_du_vessel(self) -> None:
         """Le tikkun complet (niveau 6) : le vessel ET le mochin se réparent.
@@ -1403,6 +1405,9 @@ class BoucleAgent:
             tikkuns=len(self.harnais.maturation.historique()),
             debordement=debordement or self._debordements > 0,
             echec=echec,
+            # Un appel laisse une observation même si son accusé s'est perdu.
+            # Un refus avant l'appel, lui, n'en laisse aucune.
+            outil_appele=bool(self._observations),
             orchestration={
                 "mochin_zeir_anpin": orch["mochin_zeir_anpin"],
                 "zivvug": orch["zivvug"].etat,

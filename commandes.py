@@ -162,6 +162,92 @@ def analyser_commande_slash(texte: str) -> Optional[tuple[str, str]]:
     return (trouvee.nom if trouvee else nom_brut, args)
 
 
+def _fil_ancien(historique: list[dict], fil: list | None) -> tuple[list, list, bool]:
+    """Sans repères enregistrés, une relance exige les deux côtés de la paire."""
+    derniere = None
+    directe = False
+    candidats = []
+    for i, entree in enumerate(historique):
+        if entree.get("ephemere"):
+            continue
+        genre = entree.get("type")
+        texte = entree.get("texte", "")
+        if genre == "utilisateur":
+            directe = bool(texte) and analyser_commande_slash(texte) is None
+            if directe:
+                derniere = texte
+        elif genre in {"inacheve", "erreur"}:
+            directe = False
+        elif genre == "reponse":
+            candidats.append((i, derniere, texte, directe))
+            directe = False
+
+    directs = [c for c in candidats if c[3]]
+    if fil is None:
+        # Aucune preuve du destinataire d'une ancienne relance par la seule
+        # présence de /retry, ni d'une réponse isolée issue de la palette.
+        fil = []
+        for _, question, reponse, _ in directs:
+            fil.extend([{"role": "user", "content": question},
+                        {"role": "assistant", "content": reponse}])
+        return fil, [c[0] for c in directs], len(directs) != len(candidats)
+
+    # Une sauvegarde ancienne peut omettre les relances de la palette.
+    # Comparer les suffixes entiers, sans chercher une réponse par son texte.
+    taille = len(fil) // 2
+
+    def aligner(liste):
+        if len(liste) < taille:
+            return []
+        positions = []
+        for n, (pos, question, reponse, _) in enumerate(liste[-taille:]):
+            paire = [{"role": "user", "content": question},
+                     {"role": "assistant", "content": reponse}]
+            positions.append(pos if fil[2 * n:2 * n + 2] == paire else None)
+        return positions
+
+    positions = aligner(candidats)
+    if None in positions:
+        simples = aligner(directs)
+        if simples and None not in simples:
+            return fil, simples, True
+    return fil, positions, False
+
+
+def restaurer_fil(historique: list[dict], fil: list | None,
+                  positions: list | None) -> tuple[list[dict], list[int], bool]:
+    """Relie chaque paire conservée à la position de sa réponse dans le salon.
+
+    Une liste vide fait foi, même si d'anciens échanges restent visibles.
+    Le booléen signale des liens incertains à expliquer à l'utilisateur.
+    """
+    if fil == []:
+        return [], [], False
+    if fil is not None and (not isinstance(fil, list) or len(fil) % 2):
+        return [], [], True
+    incertain = False
+    if positions is None:
+        fil, positions, incertain = _fil_ancien(historique, fil)
+    if fil is None or not isinstance(positions, list) or len(positions) * 2 != len(fil):
+        return [], [], True
+    retenu, indices = [], []
+    for n, pos in enumerate(positions):
+        demande, reponse = fil[2 * n:2 * n + 2]
+        if (type(pos) is not int or not 0 <= pos < len(historique)
+                or (indices and pos <= indices[-1])
+                or historique[pos].get("type") != "reponse" or historique[pos].get("ephemere")
+                or not isinstance(demande, dict) or demande.get("role") != "user"
+                or not isinstance(demande.get("content"), str) or not demande["content"]
+                or not isinstance(reponse, dict) or reponse.get("role") != "assistant"
+                or not reponse.get("content") or reponse["content"] != historique[pos].get("texte")):
+            incertain = True
+            continue
+        indices.append(pos)
+        retenu.extend([{"role": "user", "content": demande["content"]},
+                       {"role": "assistant", "content": reponse["content"]}])
+    return retenu, indices, incertain
+
+
 def suggerer_commandes(nom_inconnu: str) -> list[str]:
     """Propose jusqu'à 3 noms de commandes proches en cas de faute de frappe."""
     cles = sorted(_PAR_NOM.keys())
