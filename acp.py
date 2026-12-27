@@ -36,6 +36,8 @@ from __future__ import annotations
 import json
 import sys
 import threading
+from collections import deque
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from itertools import count
@@ -98,13 +100,38 @@ class Session:
         self.racine = chemin_etat.parent.resolve()
         self.tour = threading.local()
         self.annulation = threading.Event()
-        self.en_cours = 0
+        self.verrou = threading.Lock()
+        self.actifs: set[int] = set()
+        self.recus: deque[tuple[int, str]] = deque()
+        self.taille = 0
+        self.ecarte = 0
         self.auto = set()
         self.non = set()
 
     @property
     def repond(self) -> bool:
-        return self.en_cours > 0
+        return bool(self.actifs)
+
+    def entrer(self, rang: int, texte: str) -> None:
+        """Retenir les consignes qui se chevauchent dès réception, même sans réponse."""
+        with self.verrou:
+            if rang in self.actifs:
+                return
+            if self.actifs:
+                self.recus.append((rang, texte))
+                self.taille += len(texte)
+                while self.taille > self.boucle.seuil_debordement and self.recus:
+                    ancien, morceau = self.recus.popleft()
+                    self.taille -= len(morceau)
+                    self.ecarte = max(self.ecarte, ancien)
+            self.actifs.add(rang)
+
+    def sortir(self, rang: int) -> None:
+        with self.verrou:
+            self.actifs.remove(rang)
+            if not self.actifs:
+                self.recus.clear()
+                self.taille = self.ecarte = 0
 
     def verifier_annulation(self):
         if getattr(self.tour, "annulation", self.annulation).is_set():
@@ -218,6 +245,8 @@ class ServeurACP:
             # Laisser le transport lire son flux, sans publier un texte avant le verdict.
             sur_delta=lambda _fragment: session.verifier_annulation(),
             sur_permission=self._ecoute_permission(session),
+            garde_ecriture=lambda args, messages, debut: self._avant_ecriture(
+                session, args, messages, debut),
         )
         self.sessions[session.identifiant] = session
         self._diagnostic(f"[client] session ouverte : {session.identifiant} "
@@ -232,17 +261,16 @@ class ServeurACP:
         texte = texte_du_prompt(parametres)
         if not texte:
             return {"stopReason": "end_turn"}
-        with self._etat:
-            session.tour.annulation = annulation or session.annulation
-            session.en_cours += 1
+        if rang is None:
+            rang = next(self._ordre)
+        session.entrer(rang, texte)
+        session.tour.annulation = annulation or session.annulation
+        session.tour.rang = rang
         try:
             session.verifier_annulation()
-            if rang is None:
-                rang = next(self._ordre)
             rapport = session.boucle.tourner(texte, conserver_demande=True, rang_demande=rang)
         finally:
-            with self._etat:
-                session.en_cours -= 1
+            session.sortir(rang)
         self._persister(session)
         message = rapport.reponse if rapport.termine else rapport.avis
         if rapport.historique_incomplet:
@@ -320,7 +348,8 @@ class ServeurACP:
                     raise Annulation()
                 if nom in session.non:
                     return "refuse"
-                if nom in session.auto:
+                automatique = nom in session.auto
+                if automatique and nom != "ecrire":
                     return "allow"
 
             initial = deepcopy(args)
@@ -328,6 +357,9 @@ class ServeurACP:
                 geste = decrire_geste(session, nom, initial, appel)
             except (OSError, ValueError, TypeError, RuntimeError):
                 return "refuse"
+            if automatique:
+                session.tour.ecriture = (initial, geste, "allow-once")
+                return "allow"
             attente = Permission(session)
             with self._etat:
                 session.verifier_annulation()
@@ -371,11 +403,56 @@ class ServeurACP:
                         or nom in session.non or not agent.peut(nom)
                         or agent.statut != StatutGolem.VIVANT):
                     return "refuse"
-                if choix == "allow-always":
+                if nom == "ecrire":
+                    session.tour.ecriture = (initial, geste, choix)
+                elif choix == "allow-always":
                     session.auto.add(nom)
                 return "allow"
 
         return demander
+
+    @contextmanager
+    def _avant_ecriture(self, session, args, messages, debut):
+        """Ne pas transférer un accord à une autre décision ou à une autre cible."""
+        rang = session.tour.rang
+        initial, geste, choix = session.tour.ecriture
+        with session.verrou:
+            session.verifier_annulation()
+            ecarte = session.ecarte
+            suite = [texte for n, texte in session.recus if n > rang]
+            dernier = session.recus[-1][0] if session.recus else rang
+
+        # Aucun verrou pendant le modèle. Une nouvelle consigne peut encore arriver.
+        motif = None
+        if ecarte > rang:
+            motif = "Les consignes reçues sont trop longues pour être vérifiées."
+        elif suite:
+            motif = session.boucle.revoir_ecriture(initial, messages, debut, suite)
+
+        # L'arrivée d'une consigne et l'appel effectif sont ordonnés par session.
+        with session.verrou:
+            if session.ecarte != ecarte or (session.recus and session.recus[-1][0] > dernier):
+                motif = "Les consignes ont encore changé pendant la vérification."
+            try:
+                if (args != initial or
+                        decrire_geste(session, "ecrire", args, session.tour.appel) != geste):
+                    motif = "La cible ou le contenu a changé."
+            except (OSError, ValueError, TypeError, RuntimeError):
+                motif = "La cible ne peut plus être vérifiée."
+            with self._etat:
+                session.verifier_annulation()
+                if self._ferme:
+                    raise Annulation()
+                agent = session.boucle.harnais.golem
+                if ("ecrire" in session.non or not agent.peut("ecrire")
+                        or agent.statut != StatutGolem.VIVANT):
+                    motif = "L’autorisation n’est plus valable."
+                if motif is None and choix == "allow-always":
+                    session.auto.add("ecrire")
+            if motif is None:
+                yield None
+                return
+        yield motif
 
     def _resoudre(self, message):
         """Seule la première réponse reconnue d'une demande ouverte fait foi."""
@@ -457,7 +534,15 @@ class ServeurACP:
                     session = self.sessions.get(ident) if isinstance(ident, str) else None
                     signal = session.annulation if session else None
                     # Numéroter avant de démarrer les fils, sans se fier aux id du client.
-                    fil = threading.Thread(target=lancer, args=(message, signal, next(self._ordre)),
+                    rang = next(self._ordre)
+                    if session and isinstance(params, dict):
+                        try:
+                            texte = texte_du_prompt(params)
+                        except (AttributeError, TypeError):
+                            texte = ""  # Le traitement normal rendra l'erreur au client.
+                        if texte:
+                            session.entrer(rang, texte)
+                    fil = threading.Thread(target=lancer, args=(message, signal, rang),
                                            daemon=True)
                     fils.append(fil)
                     fil.start()
