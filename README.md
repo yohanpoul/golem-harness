@@ -34,7 +34,11 @@ Certains éditeurs répondent automatiquement selon leurs réglages. Si tu veux 
 
 ## Continuité
 
-Avec `--serve`, les demandes de confirmation restent immédiates. Le texte de la réponse arrive après vérification. Si la réponse est vide ou si Golem ne peut pas vérifier le résultat annoncé, il explique le refus. Ton message reste dans le fil de la session avec cette explication, dans la limite des douze derniers échanges. Le texte écarté ne fait pas partie du fil.
+Avec `--serve`, les demandes de confirmation restent immédiates. Le texte de la réponse arrive après vérification. Si la réponse est vide ou si Golem ne peut pas vérifier le résultat annoncé, il explique le refus. Ton message reste dans le fil de la session avec cette explication. Le texte écarté ne fait pas partie du fil.
+
+Dans une même session de l’éditeur, les échanges terminés peuvent rester disponibles au-delà de douze réponses. Golem garde tes messages dans leur ordre d’arrivée, avec la réponse de chacun, même si deux réponses arrivent dans l’ordre inverse. Cet historique reste en mémoire pendant la session. Une nouvelle session repart sans lui, même dans le même dossier.
+
+Les appels au modèle peuvent donc inclure davantage de texte. Si le dialogue dépasse la place disponible, Golem garde les échanges complets les plus récents et signale que l’historique est incomplet. Rappelle alors les décisions utiles avant une action. Le dialogue ne donne aucun droit supplémentaire sur tes fichiers.
 
 Un refus ne relance pas ta demande. Si un outil est déjà intervenu, vérifie le résultat avant de réessayer. Si le contexte dépasse la limite de la session, Golem te prévient avant d’envoyer la suite au modèle.
 

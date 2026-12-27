@@ -38,6 +38,7 @@ import sys
 import threading
 from copy import deepcopy
 from dataclasses import dataclass, field
+from itertools import count
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -162,10 +163,11 @@ class ServeurACP:
         self._canal = sys.stdout
         self._attente: dict[int, Permission] = {}
         self._compteur: int = 0
+        self._ordre = count(1)
 
     # ── Le protocole, une requête à la fois ────────────────────────────
 
-    def traite(self, message: dict, *, annulation=None) -> Optional[dict]:
+    def traite(self, message: dict, *, annulation=None, rang=None) -> Optional[dict]:
         """Une entrée du client : la réponse, ou None pour une notification."""
         methode = message.get("method")
         identifiant = message.get("id")
@@ -181,7 +183,7 @@ class ServeurACP:
             elif methode == "session/new":
                 resultat = self._nouvelle_session(parametres)
             elif methode == "session/prompt":
-                resultat = self._prompt(parametres, annulation)
+                resultat = self._prompt(parametres, annulation, rang)
             elif methode == "session/cancel":
                 self._annuler(parametres)
                 return None
@@ -222,7 +224,7 @@ class ServeurACP:
                         f"({dossier})")
         return {"sessionId": session.identifiant}
 
-    def _prompt(self, parametres: dict, annulation=None) -> dict:
+    def _prompt(self, parametres: dict, annulation=None, rang=None) -> dict:
         identifiant = parametres.get("sessionId")
         session = self.sessions.get(identifiant or "")
         if session is None:
@@ -235,12 +237,18 @@ class ServeurACP:
             session.en_cours += 1
         try:
             session.verifier_annulation()
-            rapport = session.boucle.tourner(texte, conserver_demande=True)
+            if rang is None:
+                rang = next(self._ordre)
+            rapport = session.boucle.tourner(texte, conserver_demande=True, rang_demande=rang)
         finally:
             with self._etat:
                 session.en_cours -= 1
         self._persister(session)
         message = rapport.reponse if rapport.termine else rapport.avis
+        if rapport.historique_incomplet:
+            avis = ("Historique incomplet. Des échanges anciens ne tiennent plus dans le contexte. "
+                    "Rappelle les consignes nécessaires avant toute action.")
+            message = avis + ("\n\n" + message if message else "")
         if message:
             self.notifier(session.identifiant, {
                 "sessionUpdate": "agent_message_chunk",
@@ -425,8 +433,8 @@ class ServeurACP:
 
         self._canal = sortie
 
-        def lancer(message, annulation=None):
-            reponse = self.traite(message, annulation=annulation)
+        def lancer(message, annulation=None, rang=None):
+            reponse = self.traite(message, annulation=annulation, rang=rang)
             if reponse is not None:
                 self._ecrire(reponse)
 
@@ -448,7 +456,9 @@ class ServeurACP:
                     ident = params.get("sessionId") if isinstance(params, dict) else None
                     session = self.sessions.get(ident) if isinstance(ident, str) else None
                     signal = session.annulation if session else None
-                    fil = threading.Thread(target=lancer, args=(message, signal), daemon=True)
+                    # Numéroter avant de démarrer les fils, sans se fier aux id du client.
+                    fil = threading.Thread(target=lancer, args=(message, signal, next(self._ordre)),
+                                           daemon=True)
                     fils.append(fil)
                     fil.start()
                 else:

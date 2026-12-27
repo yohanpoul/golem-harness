@@ -183,6 +183,217 @@ class TestACP(unittest.TestCase):
         session = self.ouvre()
         return session, self.serveur.sessions[session].boucle
 
+    def teste_les_decisions_initiales_survivent_a_plusieurs_tours_de_fil(self):
+        for choix in ("moi", "toi"):
+            for avant in (12, 13, 14, 63):
+                with self._cas(f"{choix}-{avant}"):
+                    session, boucle = self._conversation(["FIN: OK"] * (avant + 1))
+                    a = f"Le bon de livraison de Tréguier sera signé par {choix}."
+                    b = "À Lannion, seule Noémie peut signer."
+                    textes = [a, b] + [f"Vérifie le titre {i}" for i in range(avant - 2)]
+                    for texte in textes:
+                        self.prompt(session, texte)
+                    self.prompt(session, "Qui signe à Tréguier ?")
+                    vus = boucle.modele.prieres[-1][1:-1]
+                    self.assertEqual(vus, [m for t in textes for m in (
+                        {"role": "user", "content": t}, {"role": "assistant", "content": "OK"})])
+                    self.assertEqual(24, len(boucle._fil))
+                    self.assertEqual(avant + 1, len(boucle.modele.prieres))
+
+    def teste_une_decision_corrigee_puis_retiree_apres_rejet_reste_retiree(self):
+        session, boucle = self._conversation(["FIN: OK"] * 2 + ["FIN: preuve-fausse.txt"]
+                                             + ["FIN: OK"] * 28)
+        boucle.capteur = runtime.Capteur(self.dossier)
+        for t in ["Je te confie A.", "Finalement B.", "J’annule aussi B."]:
+            self.prompt(session, t)
+        avis = self.fragments()[-1]
+        self.assertIn("écartée", avis)
+        for i in range(27):
+            self.prompt(session, f"Question {i}")
+        self.prompt(session, "Qui valide ?")
+        messages = boucle.modele.prieres[-1]
+        self.assertEqual([m["content"] for m in messages[1:7]],
+                         ["Je te confie A.", "OK", "Finalement B.", "OK", "J’annule aussi B.", avis])
+        self.assertNotIn("preuve-fausse", dit(messages))
+        self.assertFalse(self.serveur.sessions[session].auto)
+
+    def teste_historique_long_limite_a_la_session_meme_pour_un_dossier_commun(self):
+        session, boucle = self._conversation(["FIN: OK"] * 16)
+        self.prompt(session, "Décision de la session verte")
+        for _ in range(13):
+            self.prompt(session, "Encore une question")
+        autre = self.ouvre()
+        self.prompt(autre, "Qui valide ?")
+        self.assertNotIn("verte", dit(self.serveur.sessions[autre].boucle.modele.prieres[-1]))
+        self.prompt(session, "Qui valide ?")
+        self.assertIn("verte", dit(boucle.modele.prieres[-1]))
+        self.assertNotIn("verte", (self.dossier / "etat.json").read_text())
+
+    def teste_un_retrait_plus_recent_prime_meme_si_la_premiere_reponse_tarde(self):
+        session, boucle = self._conversation([
+            'OUTIL: ecrire {"chemin": "geste.txt", "contenu": "test"}',
+            "FIN: retrait noté", "FIN: refus du client.", *(["FIN: OK"] * 17)])
+        with self._en_attente(session, "Je te confie la validation.") as (demande, premier):
+            self.prompt(session, "Je retire la validation.")
+            self._choisir(demande, "reject-once")
+            premier.result(3)
+        self.assertEqual(["Je retire la validation.", "Je te confie la validation."],
+                         [m["content"] for m in boucle._fil[::2]])
+        for _ in range(16):
+            self.prompt(session, "Suite indépendante.")
+        self.prompt(session, "Qui valide ?")
+        vus = boucle.modele.prieres[-1][1:5]
+        self.assertEqual([m["content"] for m in vus],
+                         ["Je te confie la validation.", "refus du client.",
+                          "Je retire la validation.", "retrait noté"])
+        self.assertFalse((self.dossier / "geste.txt").exists())
+
+    def teste_un_historique_partiel_est_signale_sans_sauter_un_retrait(self):
+        session, boucle = self._conversation(["FIN: OK"] * 18)
+        self.prompt(session, "Première délégation")
+        self.prompt(session, "Je retire la délégation. " + "x" * 800)
+        for _ in range(12):
+            self.prompt(session, "Tâche sans rapport")
+        boucle.seuil_debordement = len(boucle.prompt_constitution()) + 600
+        self.prompt(session, "Question indépendante")
+        envoi = boucle.modele.prieres[-1]
+        self.assertIn("historique incomplet", envoi[0]["content"].lower())
+        self.assertIn("historique incomplet", self.fragments()[-1].lower())
+        self.assertNotIn("Première délégation", dit(envoi))
+        self.assertNotIn("Je retire", dit(envoi))
+        self.assertLessEqual(sum(len(m["content"]) for m in envoi), boucle.seuil_debordement)
+        self.assertEqual("Question indépendante", envoi[-1]["content"])
+
+    def teste_un_modele_persistant_retrouve_le_debut_apres_douze_paires_et_un_refus(self):
+        session, boucle = self._conversation(["FIN:"])
+        modele = boucle.modele = runtime.ModeleCLI(["agy"], model="exemple")
+        reponses = iter(["FIN: OK"] * 14 + ["FIN:", "FIN: noté", "FIN: suite"])
+        envois = []
+
+        def envoyer(messages, sur_delta=None):
+            envois.append(modele._message_pour_session(messages))
+            modele._tours_session += 1
+            return next(reponses)
+
+        with patch.object(modele, "_prier_persistant", envoyer):
+            self.prompt(session, "Clémence garde les clés")
+            for _ in range(13):
+                self.prompt(session, "Un autre sujet")
+            self.prompt(session, "Finalement c’est Anna")
+            self.prompt(session, "Qui a les clés ?")
+            self.prompt(session, "suite")
+        self.assertEqual(17, len(envois))
+        self.assertIn("Clémence garde les clés", envois[-2])
+        self.assertIn("Finalement c’est Anna", envois[-2])
+        self.assertEqual("suite", envois[-1])
+
+    def teste_un_gros_resultat_garde_la_demande_et_la_preuve_sans_double_lecture(self):
+        session, boucle = self._conversation(
+            ["FIN: OK"] * 14 + ['OUTIL: lire {"chemin": "repere.txt"}', "FIN: reçu"])
+        self.prompt(session, "Ancien contexte " + "x" * 800)
+        for _ in range(13):
+            self.prompt(session, "suite")
+        question = "Lis le repère une fois."
+        bloc = "preuve" * 90
+        boucle.seuil_debordement = len(boucle.prompt_constitution()) + 1060
+        with patch.object(boucle.outils, "appeler", return_value=bloc) as appel:
+            rendu = self.prompt(session, question)
+        appel.assert_called_once()
+        self.assertEqual("end_turn", rendu["stopReason"])
+        envoi = boucle.modele.prieres[-1]
+        self.assertIn("historique incomplet", self.fragments()[-1].lower())
+        self.assertEqual([m["role"] for m in envoi[-3:]], ["user", "assistant", "user"])
+        self.assertEqual(envoi[-3]["content"], question)
+        self.assertEqual(envoi[-1]["content"], "OBSERVATION: " + bloc)
+        self.assertLessEqual(sum(len(m["content"]) for m in envoi), boucle.seuil_debordement)
+        self.assertNotIn("Ancien contexte", dit(envoi))
+
+    def teste_aucune_fausse_lacune_sur_une_premiere_demande_trop_grande(self):
+        session, boucle = self._conversation(["FIN: oui"])
+        boucle.seuil_debordement = len(boucle.prompt_constitution()) + 8
+        self.assertEqual("refusal", self.prompt(session, "123456789")["stopReason"])
+        self.assertEqual([], boucle.modele.prieres)
+        self.assertNotIn("historique incomplet", self.fragments()[-1].lower())
+        self.assertEqual("end_turn", self.prompt(session, "12345678")["stopReason"])
+
+    def teste_une_decision_sortie_ne_revient_pas_par_une_fin_tardive(self):
+        session, boucle = self._conversation(["FIN: OK"] * 35)
+        boucle.seuil_debordement = len(boucle.prompt_constitution()) + 650
+        for i in range(32):
+            self.prompt(session, f"Consigne {i:02} " + "x" * 96)
+        self.assertLessEqual(boucle._historique_session.taille, boucle.seuil_debordement)
+        self.assertGreater(boucle._historique_session.dernier_ecarte, 1)
+        boucle._historique_session.ajouter(1, "Accord ancien", "oui", boucle.seuil_debordement)
+        self.prompt(session, "Quelle consigne ?")
+        envoi = boucle.modele.prieres[-1]
+        self.assertIn("historique incomplet", self.fragments()[-1].lower())
+        self.assertIn("Consigne 31", dit(envoi))
+        self.assertNotIn("Accord ancien", dit(envoi))
+        self.assertNotIn("Consigne 00", dit(envoi))
+        self.assertEqual(["user", "assistant"] * ((len(envoi) - 2) // 2),
+                         [m["role"] for m in envoi[1:-1]])
+
+    def teste_une_question_annulee_ne_revient_pas_apres_la_sortie_du_fil(self):
+        session, boucle = self._conversation([
+            "FIN: oui", 'OUTIL: ecrire {"chemin": "jamais.txt", "contenu": "test"}',
+            *(["FIN: OK"] * 15)])
+        self.prompt(session, "Décision applicable")
+        with self._en_attente(session, "Demande à annuler") as (_, futur):
+            self.traite("session/cancel", {"sessionId": session})
+            self.assertEqual("cancelled", futur.result(3)["stopReason"])
+        for _ in range(14):
+            self.prompt(session, "suite")
+        self.prompt(session, "Qu’est-ce qui tient ?")
+        self.assertIn("Décision applicable", dit(boucle.modele.prieres[-1]))
+        self.assertNotIn("Demande à annuler", dit(boucle.modele.prieres[-1]))
+        self.assertFalse((self.dossier / "jamais.txt").exists())
+
+    def teste_un_resultat_trop_grand_est_signale_sans_relance(self):
+        session, boucle = self._conversation([
+            'OUTIL: lire {"chemin": "repere.txt"}', "FIN: suite"])
+        boucle.seuil_debordement = len(boucle.prompt_constitution()) + 500
+        with patch.object(boucle.outils, "appeler", return_value="x" * 800) as appel:
+            rendu = self.prompt(session, "Lis le repère")
+        self.assertEqual("refusal", rendu["stopReason"])
+        self.assertIn("action précédente", self.fragments()[-1])
+        self.assertNotIn("historique incomplet", self.fragments()[-1].lower())
+        appel.assert_called_once()
+        self.assertEqual(1, len(boucle.modele.prieres))
+
+    def teste_le_rang_du_canal_prime_sur_un_demarrage_tardif(self):
+        session, boucle = self._conversation(["FIN: retrait", "FIN: accord", "FIN: lu"])
+        modele = boucle.modele
+        modele._persistant = True
+        # Les numéros JSON ne décrivent pas la chronologie. Le client les choisit.
+        def envoyer(rang, identifiant, texte):
+            message = {"jsonrpc": "2.0", "id": identifiant, "method": "session/prompt",
+                       "params": {"sessionId": session, "prompt": [{"type": "text", "text": texte}]}}
+            reponse = self.serveur.traite(message, rang=rang)
+            self.assertIn("result", reponse or {})
+
+        with patch.object(modele, "reconstruire_contexte", create=True) as reprise:
+            envoyer(2, 10, "Je retire.")
+            envoyer(1, 13, "Je confie.")
+            envoyer(3, 5, "Qui valide ?")
+        self.assertEqual(2, reprise.call_count)
+        self.assertEqual(["Je confie."], [m["content"] for m in modele.prieres[1][1:]])
+        self.assertEqual(["Je confie.", "accord", "Je retire.", "retrait", "Qui valide ?"],
+                         [m["content"] for m in modele.prieres[2][1:]])
+
+    def teste_une_delegation_sortie_du_fil_ne_dispense_pas_de_permission(self):
+        session, boucle = self._conversation(["FIN: OK"] * 15 + [
+            'OUTIL: ecrire {"chemin": "geste.txt", "contenu": "test"}', "FIN: refus du client."])
+        self.prompt(session, "Je te confie le dossier.")
+        for _ in range(14):
+            self.prompt(session, "titre")
+        with self._en_attente(session, "écris") as (demande, premier):
+            self.assertIn("confie le dossier", dit(boucle.modele.prieres[-1]))
+            self.assertFalse((self.dossier / "geste.txt").exists())
+            self._choisir(demande, "reject-once")
+            premier.result(3)
+        self.assertFalse((self.dossier / "geste.txt").exists())
+        self.assertFalse(self.serveur.sessions[session].auto)
+
     def teste_la_consigne_survit_a_la_reponse_vide_sans_rejouer_la_demande(self):
         for i, suite in enumerate(("La couverture reste bleue.", "Je te retire la validation.")):
             for fin, issue in (("FIN: Entendu.", "end_turn"), ("FIN:", "refusal")):
@@ -300,9 +511,10 @@ class TestACP(unittest.TestCase):
             self.assertFalse(futur.done())
             self._choisir(question, "reject-once")
             futur.result(3)
+        self.assertEqual(["corrige le titre", "écris"], [m["content"] for m in boucle._fil[::2]])
         self.prompt(session, "suite")
         self.assertFalse((self.dossier / "geste.txt").exists())
-        self.assertEqual(["corrige le titre", "écris", "suite"],
+        self.assertEqual(["écris", "corrige le titre", "suite"],
                          [m["content"] for m in boucle.modele.prieres[-1] if m["role"] == "user"])
 
     def teste_un_refus_apres_action_ne_rejoue_pas_et_ne_donne_aucun_droit(self):
@@ -673,12 +885,13 @@ class TestACP(unittest.TestCase):
         self.assertEqual("ARDOISE", outils[0]["rawOutput"])
         self.assertEqual(demande["params"]["toolCall"]["toolCallId"], outils[1]["toolCallId"])
         boucle = self.serveur.sessions[session].boucle
+        self.assertEqual([m["content"] for m in boucle._fil], ["lis", "ARDOISE", "écris", "terminé."])
         self.assertEqual("end_turn", self.prompt(session, "suite")["stopReason"])
         self.assertEqual(boucle.modele.prieres[-1][1:], [
-            {"role": "user", "content": "lis"},
-            {"role": "assistant", "content": "ARDOISE"},
             {"role": "user", "content": "écris"},
             {"role": "assistant", "content": "terminé."},
+            {"role": "user", "content": "lis"},
+            {"role": "assistant", "content": "ARDOISE"},
             {"role": "user", "content": "suite"},
         ])
 
@@ -700,9 +913,10 @@ class TestACP(unittest.TestCase):
             fa.result(3)
         self.assertFalse((self.dossier / "a.txt").exists())
         self.assertEqual("B", (self.dossier / "b.txt").read_text())
+        self.assertEqual([m["content"] for m in boucle._fil], ["B", "OK", "A", "OK"])
         self.assertEqual("end_turn", self.prompt(session, "C")["stopReason"])
         self.assertEqual([m["content"] for m in boucle.modele.prieres[-1][1:]],
-                         ["B", "OK", "A", "OK", "C"])
+                         ["A", "OK", "B", "OK", "C"])
 
     def teste_annuler_la_demande_en_attente_conserve_la_lecture_terminee(self):
         self.serveur = construire_serveur([
