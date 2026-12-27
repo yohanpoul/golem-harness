@@ -473,6 +473,7 @@ class TestACP(unittest.TestCase):
         self.serveur = construire_serveur([
             'OUTIL: ecrire {"chemin": "geste.txt", "contenu": "bonjour"}',
             'OUTIL: lire {"chemin": "repere.txt"}', "FIN: ARDOISE", "FIN: terminé.",
+            "FIN: suite.",
         ])
         self.serveur._canal = _Canal(self.envois)
         session = self.ouvre()
@@ -489,6 +490,54 @@ class TestACP(unittest.TestCase):
         self.assertEqual(["read", "edit"], [o["kind"] for o in outils])
         self.assertEqual("ARDOISE", outils[0]["rawOutput"])
         self.assertEqual(demande["params"]["toolCall"]["toolCallId"], outils[1]["toolCallId"])
+        boucle = self.serveur.sessions[session].boucle
+        self.assertEqual("end_turn", self.prompt(session, "suite")["stopReason"])
+        self.assertEqual(boucle.modele.prieres[-1][1:], [
+            {"role": "user", "content": "lis"},
+            {"role": "assistant", "content": "ARDOISE"},
+            {"role": "user", "content": "écris"},
+            {"role": "assistant", "content": "terminé."},
+            {"role": "user", "content": "suite"},
+        ])
+
+    def teste_deux_confirmations_meme_texte_et_ordre_de_fin_inverse(self):
+        self.serveur = construire_serveur([
+            'OUTIL: ecrire {"chemin": "a.txt", "contenu": "A"}',
+            'OUTIL: ecrire {"chemin": "b.txt", "contenu": "B"}',
+            "FIN: OK", "OK", "FIN: suite.",
+        ])
+        self.serveur._canal = _Canal(self.envois)
+        session = self.ouvre()
+        boucle = self.serveur.sessions[session].boucle
+        with self._en_attente(session, "A") as (qa, fa), self._en_attente(session, "B") as (qb, fb):
+            self._choisir(qb, "allow-once")
+            fb.result(3)
+            self.assertFalse(fa.done())
+            self.assertEqual([m["content"] for m in boucle._fil], ["B", "OK"])
+            self._choisir(qa, "reject-once")
+            fa.result(3)
+        self.assertFalse((self.dossier / "a.txt").exists())
+        self.assertEqual("B", (self.dossier / "b.txt").read_text())
+        self.assertEqual("end_turn", self.prompt(session, "C")["stopReason"])
+        self.assertEqual([m["content"] for m in boucle.modele.prieres[-1][1:]],
+                         ["B", "OK", "A", "OK", "C"])
+
+    def teste_annuler_la_demande_en_attente_conserve_la_lecture_terminee(self):
+        self.serveur = construire_serveur([
+            'OUTIL: ecrire {"chemin": "a.txt", "contenu": "A"}',
+            "FIN: b", "FIN: c",
+        ])
+        self.serveur._canal = _Canal(self.envois)
+        session = self.ouvre()
+        with self._en_attente(session, "A") as (question, futur):
+            self.assertEqual("end_turn", self.prompt(session, "B")["stopReason"])
+            self.traite("session/cancel", {"sessionId": session})
+            self.assertEqual("cancelled", futur.result(3)["stopReason"])
+            self._choisir(question, "allow-once")
+        self.assertEqual("end_turn", self.prompt(session, "C")["stopReason"])
+        modele = self.serveur.sessions[session].boucle.modele
+        self.assertEqual([m["content"] for m in modele.prieres[-1][1:]], ["B", "b", "C"])
+        self.assertFalse((self.dossier / "a.txt").exists())
 
     def teste_rappel_du_choix_limite_a_la_session_et_a_l_outil(self):
         for option in ("reject-always", "allow-always"):

@@ -40,7 +40,8 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
-from dataclasses import asdict, dataclass
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Protocol
 
@@ -1019,6 +1020,13 @@ def _enchainer(*ecouteurs):
     return appeler
 
 
+@dataclass
+class _Execution:
+    """La demande et ses preuves suivent une seule exécution, même imbriquée."""
+    tache: str
+    observations: list[str] = field(default_factory=list)
+
+
 class BoucleAgent:
     """La boucle d'agent : le point où le noyau devient un harnais vivant.
 
@@ -1071,6 +1079,8 @@ class BoucleAgent:
         self._sur_delta = sur_delta
         self._sur_permission = sur_permission
         self.capteur = capteur if capteur is not None else Capteur()
+        self._execution: ContextVar[_Execution] = ContextVar("execution")
+        # Dernier bilan publié pour l'interface, jamais une preuve du tour actif.
         self._observations: list[str] = []
         self._debordements: int = 0
         # Le fil de ce qui est déjà dit et fait, d'un tour à l'autre :
@@ -1078,8 +1088,15 @@ class BoucleAgent:
         # pas un mur. Il est borné, pour que le vessel ne se remplisse
         # de souvenirs morts.
         self._fil: list[dict] = []
-        self._tache_courante: Optional[str] = None
+        self._verrou_fil = threading.Lock()
+        self._en_cours = 0
+        self._recharger_fil = False
         self.LIMITE_FIL: int = 24  # douze échanges, user puis assistant
+
+    @property
+    def _tache_courante(self) -> Optional[str]:
+        execution = self._execution.get(None)
+        return execution.tache if execution is not None else None
 
     def _refuse(self, nom: str, args: dict) -> bool:
         """True quand le client refuse le geste (acp.py branche)."""
@@ -1169,7 +1186,7 @@ class BoucleAgent:
         """Faire tourner la boucle sur une tâche, jusqu'à FIN ou à l'échec.
 
         Quand `ephemere=True` (ex. `/btw`), la boucle lit le fil principal en
-        lecture seule, n'y inscrit pas l'échange, restaure les observations et
+        lecture seule, n'y inscrit ni échange ni observations et
         isole l'appel si la session modèle est persistante.
         """
         golem = self.harnais.golem
@@ -1185,16 +1202,38 @@ class BoucleAgent:
         if golem.statut == StatutGolem.FORME:
             golem.activer()  # la mission est le Nom qui active le golem
 
-        anciennes_obs = list(self._observations) if ephemere else None
-        ancienne_tache = self._tache_courante if ephemere else None
-        self._observations = []  # un tour se juge sur ses preuves propres
-        self._tache_courante = tache
-        messages: list[dict] = (
-            [{"role": "system", "content": self.prompt_constitution()}]
-            + list(self._fil)
-            + [{"role": "user", "content": tache}]
-        )
+        # Le verrou ne traverse ni l'appel au modèle ni l'attente de l'utilisateur.
+        with self._verrou_fil:
+            fil = list(self._fil)
+            parallele = (not ephemere and self._en_cours > 0
+                         and getattr(self.modele, "_persistant", False))
+            recharger = not ephemere and self._en_cours == 0 and self._recharger_fil
+            if not ephemere:
+                self._en_cours += 1
+            if recharger:
+                self._recharger_fil = False
+
+        execution = _Execution(tache)
+        jeton = self._execution.set(execution)
         try:
+            # Une session persistante n'envoie normalement que le dernier message.
+            # Une demande parallèle doit lire sa propre copie du fil. La première
+            # demande après le chevauchement reprendra les deux paires complètes.
+            if recharger:
+                try:
+                    self.modele.reconstruire_contexte()
+                except (ModeleError, TimeoutError, OSError):
+                    with self._verrou_fil:
+                        self._recharger_fil = True
+                    return self._echouer(0, "Reprise de la conversation impossible.", "gevurah")
+            if parallele and not callable(getattr(self.modele, "reconstruire_contexte", None)):
+                return self._echouer(0, "Demandes simultanées non prises en charge.", "gevurah")
+            appel_isole = ephemere or parallele
+            messages: list[dict] = (
+                [{"role": "system", "content": self.prompt_constitution()}]
+                + fil
+                + [{"role": "user", "content": tache}]
+            )
             for tour in range(1, self.max_tours + 1):
                 if self.retrait_actif:
                     # Protéger la tâche et tous les appels et résultats de cette exécution.
@@ -1215,7 +1254,7 @@ class BoucleAgent:
                                 messages = reinserer(messages, resultat.jetes_messages,
                                                     reduction.limite_utilisable, isole,
                                                     self.extraction_active)
-                            if not ephemere:
+                            if not appel_isole:
                                 reconstruire = getattr(self.modele, "reconstruire_contexte", None)
                                 if reconstruire is not None:
                                     reconstruire()
@@ -1230,7 +1269,7 @@ class BoucleAgent:
                         )
                 self._journaler(f"[tour {tour}] demande au modèle")
                 try:
-                    reponse = self._prier_modele(messages, isole=ephemere)
+                    reponse = self._prier_modele(messages, isole=appel_isole)
                 except ModeleError as exc:
                     self._journaler(f"[tour {tour}] échec : {exc}")
                     return self._echouer(tour, str(exc), "gevurah")
@@ -1285,7 +1324,7 @@ class BoucleAgent:
                             observation = self.outils.appeler(nom, args)
                         except Exception as exc:  # erreur de l'outil, pas de la boucle
                             observation = f"erreur de l'outil : {exc}"
-                        self._observations.append(observation)
+                        execution.observations.append(observation)
                         self._journaler(f"[tour {tour}] outil {nom} : {_couper(observation)}")
                     messages.append({"role": "assistant", "content": reponse})
                     messages.append({"role": "user", "content": f"OBSERVATION: {observation}"})
@@ -1301,9 +1340,14 @@ class BoucleAgent:
                 self.max_tours, "maximum de tours atteint sans FIN", "netzach"
             )
         finally:
-            if ephemere:
-                self._observations = anciennes_obs if anciennes_obs is not None else []
-                self._tache_courante = ancienne_tache
+            self._execution.reset(jeton)
+            if not ephemere:
+                with self._verrou_fil:
+                    self._en_cours -= 1
+                    self._observations = execution.observations
+                    # Même si la première demande s'est arrêtée avant celle-ci.
+                    if parallele and callable(getattr(self.modele, "reconstruire_contexte", None)):
+                        self._recharger_fil = True
 
     def _clore(self, tour: int, texte: str, *, ephemere: bool = False) -> RapportBoucle:
         """Clore la boucle : la FIN est une promesse, le capteur la juge.
@@ -1314,11 +1358,12 @@ class BoucleAgent:
         harnais : le capteur objectif entoure la boucle au lieu de lui faire
         confiance.
         """
-        verdict = self.capteur.verifier(texte, self._observations)
+        execution = self._execution.get()
+        verdict = self.capteur.verifier(texte, execution.observations)
         if verdict.tenu:
             self._journaler(f"[tour {tour}] fin acceptée")
             if not ephemere:
-                self._garder(self._tache_courante or "", texte)
+                self._garder(execution.tache, texte)
             return self._rapport(termine=True, reponse=texte, tours=tour)
         motifs = " ; ".join(verdict.motifs)
         self._journaler(f"[tour {tour}] la fin est refusée : {motifs}")
@@ -1328,10 +1373,11 @@ class BoucleAgent:
         """Garder un échange fini dans le fil, borné à douze."""
         if not t or not reponse:
             return
-        self._fil.append({"role": "user", "content": t})
-        self._fil.append({"role": "assistant", "content": reponse})
-        limite = max(0, self.LIMITE_FIL // 2) * 2
-        del self._fil[: max(0, len(self._fil) - limite)]
+        with self._verrou_fil:
+            self._fil.extend(({"role": "user", "content": t},
+                              {"role": "assistant", "content": reponse}))
+            limite = max(0, self.LIMITE_FIL // 2) * 2
+            del self._fil[: max(0, len(self._fil) - limite)]
 
     def tikkun_du_vessel(self) -> None:
         """Le tikkun complet (niveau 6) : le vessel ET le mochin se réparent.
@@ -1407,7 +1453,7 @@ class BoucleAgent:
             echec=echec,
             # Un appel laisse une observation même si son accusé s'est perdu.
             # Un refus avant l'appel, lui, n'en laisse aucune.
-            outil_appele=bool(self._observations),
+            outil_appele=bool(self._execution.get().observations),
             orchestration={
                 "mochin_zeir_anpin": orch["mochin_zeir_anpin"],
                 "zivvug": orch["zivvug"].etat,

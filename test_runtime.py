@@ -18,6 +18,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from golem import ETAT_DEFAUT, principal
 from noyau import HarnaisKabbalistique, Inscription, NiveauMemoire, StatutGolem
@@ -189,6 +190,91 @@ class TestBoucleAgent(unittest.TestCase):
     def _boucle(self, harnais, reponses, **kwargs) -> BoucleAgent:
         kwargs.setdefault("journal", None)
         return BoucleAgent(harnais, ModeleSimule(list(reponses)), self.outils, **kwargs)
+
+    def test_le_refus_ne_recupere_pas_l_outil_de_la_demande_intercalee(self):
+        (self.dossier / "repere.txt").write_text("ARDOISE")
+
+        def decider(nom, args):
+            if nom == "lire":
+                return "allow"
+            seconde = boucle.tourner("lecture")
+            self.assertTrue(seconde.outil_appele)
+            return "refuse"
+
+        boucle = self._boucle(_harnais(), [
+            'OUTIL: ecrire {"chemin": "a", "contenu": "a"}',
+            'OUTIL: lire {"chemin": "repere.txt"}', "FIN: ARDOISE", "FIN: refus",
+        ], sur_permission=decider)
+        rapport = boucle.tourner("écriture")
+        self.assertTrue(rapport.termine)
+        self.assertFalse(rapport.outil_appele)
+        self.assertEqual(boucle._observations, [])
+        self.assertEqual([m["content"] for m in boucle._fil],
+                         ["lecture", "ARDOISE", "écriture", "refus"])
+
+    def test_l_erreur_d_une_demande_ne_fait_pas_echouer_l_autre(self):
+        def decider(nom, args):
+            if nom == "ecrire":
+                echec = boucle.tourner("lecture invalide")
+                self.assertFalse(echec.termine)
+                self.assertTrue(echec.outil_appele)
+            return "allow"
+
+        boucle = self._boucle(_harnais(), [
+            'OUTIL: ecrire {"chemin": "a", "contenu": "a"}',
+            "OUTIL: lire {}", "FIN: lecture", "FIN: écrit",
+        ], sur_permission=decider)
+        rapport = boucle.tourner("écriture")
+        self.assertTrue(rapport.termine, rapport.echec)
+        self.assertTrue(rapport.outil_appele)
+        self.assertEqual(boucle._observations, ["écrit 1 octets dans a"])
+        self.assertEqual([m["content"] for m in boucle._fil], ["écriture", "écrit"])
+
+    def test_une_paire_complete_par_fin_meme_avec_un_fil_court(self):
+        def decider(nom, args):
+            self.assertTrue(boucle.tourner("B").termine)
+            self.assertTrue(boucle.tourner("aparté", ephemere=True).termine)
+            return "refuse"
+
+        boucle = self._boucle(_harnais(), [
+            "FIN: ancienne", 'OUTIL: ecrire {"chemin": "a", "contenu": "a"}',
+            "FIN: b", "FIN: isolé", "FIN: a", "FIN: c",
+        ], sur_permission=decider)
+        boucle.LIMITE_FIL = 5
+        boucle.tourner("ancien")
+        boucle.tourner("A")
+        boucle.tourner("C")
+        self.assertEqual([m["content"] for m in boucle.modele.prieres[-1][1:]],
+                         ["B", "b", "A", "a", "C"])
+        self.assertEqual([m["content"] for m in boucle._fil], ["A", "a", "C", "c"])
+
+    def test_session_persistante_repart_des_paires_apres_chevauchement(self):
+        modele = ModeleCLI(["agy"], model="exemple")
+        envois = []
+        reponses = iter(['OUTIL: ecrire {"chemin": "a", "contenu": "a"}',
+                         "FIN: réponse A", "FIN: réponse C", "FIN: réponse D"])
+
+        def envoyer(messages, sur_delta=None):
+            envois.append(modele._message_pour_session(messages))
+            modele._tours_session += 1
+            return next(reponses)
+
+        def decider(nom, args):
+            self.assertEqual("réponse B", boucle.tourner("question B").reponse)
+            return "refuse"
+
+        boucle = BoucleAgent(_harnais(), modele, self.outils, journal=None, sur_permission=decider)
+        with patch.object(modele, "_prier_persistant", side_effect=envoyer), \
+                patch.object(modele, "prier_isole", return_value="FIN: réponse B") as isole:
+            self.assertEqual("réponse A", boucle.tourner("question A").reponse)
+            self.assertTrue(boucle.tourner("question C").termine)
+            self.assertTrue(boucle.tourner("question D").termine)
+        isole.assert_called_once()
+        self.assertEqual([m["content"] for m in isole.call_args.args[0][1:]], ["question B"])
+        self.assertTrue(envois[1].startswith("OBSERVATION: "))
+        self.assertTrue(envois[2].endswith(
+            "question B\n\n[assistant]\nréponse B\n\nquestion A\n\n[assistant]\nréponse A\n\nquestion C"))
+        self.assertEqual(envois[3], "question D")
 
     def test_la_boucle_complete_une_tache(self):
         """Le parcours entier : OUTIL ecrire puis FIN, dans le bon ordre."""
