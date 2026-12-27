@@ -22,9 +22,9 @@ Deux règles, ici comme partout :
 * **stdout est le canal du client.** Rien d'autre n'y passe ; les diags
   parlent à stderr.
 * **le client voit du langage courant.** Chaque ligne du journal devient une
-  carte d'écran (`ui.analyser_journal`), puis une mise à jour du protocole ;
-  chaque fragment du modèle devient `agent_message_chunk`. Aucun mot de la
-  source n'atteint le client : `lexique.py` tient cette règle.
+  carte d'écran (`ui.analyser_journal`), puis une mise à jour du protocole.
+  Le texte vérifié ou l'avis de refus devient `agent_message_chunk`.
+  Le vocabulaire interne reste hors de l'écran grâce à `lexique.py`.
 
 Une demande de confirmation reste en suspens jusqu'à la réponse du client.
 Une annulation interrompt aussi une attente de permission. Un appel de modèle
@@ -213,7 +213,8 @@ class ServeurACP:
         # Brancher une seule fois, même si plusieurs demandes se chevauchent.
         session.boucle.brancher(
             journal=self._ecoute_journal(session),
-            sur_delta=self._ecoute_fragment(session),
+            # Laisser le transport lire son flux, sans publier un texte avant le verdict.
+            sur_delta=lambda _fragment: session.verifier_annulation(),
             sur_permission=self._ecoute_permission(session),
         )
         self.sessions[session.identifiant] = session
@@ -231,19 +232,19 @@ class ServeurACP:
             return {"stopReason": "end_turn"}
         with self._etat:
             session.tour.annulation = annulation or session.annulation
-            session.tour.a_coule = False
             session.en_cours += 1
         try:
             session.verifier_annulation()
-            rapport = session.boucle.tourner(texte)
+            rapport = session.boucle.tourner(texte, conserver_demande=True)
         finally:
             with self._etat:
                 session.en_cours -= 1
         self._persister(session)
-        if rapport.termine and not session.tour.a_coule and rapport.reponse:
-            self.notifier(identifiant, {
+        message = rapport.reponse if rapport.termine else rapport.avis
+        if message:
+            self.notifier(session.identifiant, {
                 "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": rapport.reponse},
+                "content": {"type": "text", "text": message},
             })
         from lexique import niveau
         return {"stopReason": "end_turn" if rapport.termine else "refusal",
@@ -253,7 +254,7 @@ class ServeurACP:
                 "reparations": rapport.tikkuns}
 
     def _annuler(self, parametres: dict) -> None:
-        session = self.sessions.get(parametres.get("sessionId"))
+        session = self.sessions.get(parametres.get("sessionId") or "")
         if session is None:
             return
         with self._etat:
@@ -271,7 +272,7 @@ class ServeurACP:
         except Exception as exc:
             self._diagnostic(f"[client] l'état n'a pas été persisté : {exc}")
 
-    # ── Les écouteurs : le journal et les fragments du modèle ──────────
+    # ── Les notifications d’outils ──────────────────────────────────────
 
     def _ecoute_journal(self, session: Session):
         from ui import analyser_journal
@@ -291,19 +292,6 @@ class ServeurACP:
                     "title": carte["vase"],
                     "rawOutput": carte["resultat"][:2000],
                 })
-            elif carte["type"] == "reflexion":
-                pass                    # le journal annonce un tour ;
-                # les fragments du modèle portent le texte.
-        return ecouter
-
-    def _ecoute_fragment(self, session: Session):
-        def ecouter(texte: str) -> None:
-            if texte:
-                session.tour.a_coule = True
-                self.notifier(session.identifiant, {"sessionUpdate":
-                                                    "agent_message_chunk",
-                                                    "content": {"type": "text",
-                                                                "text": texte}})
         return ecouter
 
     # ── L'accord du client avant un geste ────────
@@ -392,7 +380,7 @@ class ServeurACP:
         statut = issue.get("outcome") if isinstance(issue, dict) else None
         if "error" in message or statut == "cancelled":
             choix = None  # Interruption du tour, sans autorisation mémorisée.
-        elif statut == "selected":
+        elif statut == "selected" and isinstance(issue, dict):
             choix = issue.get("optionId")
             if choix not in [o["optionId"] for o in OPTIONS_GESTES]:
                 return
