@@ -24,6 +24,14 @@ La commande d'installation initialise le dossier privé `data/`. Une seconde ins
 
 Pour une tâche unique, passe la demande entre guillemets. Pour un client compatible, utilise `--serve`. L'option `--dossier` choisit l'espace de travail. Utilise un dossier d'essai sans données sensibles. Les permissions ne garantissent pas l'isolation du système de fichiers.
 
+### Confirmer une action dans un éditeur
+
+Avec `--serve`, Golem demande au client de confirmer une écriture, une commande ou une tâche déléguée. Vérifie la cible et l’action proposées. Tu peux accepter ou refuser une fois, ou appliquer ton choix à toutes les utilisations de cet outil dans cette session. Une lecture déjà autorisée peut continuer pendant l’attente.
+
+Après deux minutes sans réponse, la même question reste ouverte. Tu peux encore accepter ou refuser tant que le client reste connecté. Annuler la demande en cours ou fermer la connexion interrompt les confirmations en attente. Golem ne mémorise aucune décision pour la prochaine connexion.
+
+Certains éditeurs répondent automatiquement selon leurs réglages. Si tu veux décider toi-même, désactive l’approbation automatique dans ton éditeur.
+
 ## Continuité
 
 Les données locales incluent les paramètres, la mémoire et le journal. Garde-les hors du dépôt. Pour mettre à jour une installation suivie par Git, utilise `python3 golem.py --update`. Conserve tes sauvegardes.
