@@ -30,6 +30,8 @@ Avec `--serve`, Golem demande au client de confirmer une écriture, une commande
 
 Après deux minutes sans réponse, la même question reste ouverte. Tu peux encore accepter ou refuser tant que le client reste connecté. Annuler la demande en cours ou fermer la connexion interrompt les confirmations en attente. Golem ne mémorise aucune décision pour la prochaine connexion.
 
+Si tu envoies un autre message pendant une demande d’écriture, Golem vérifie la proposition avant d’écrire. Cette vérification peut ajouter un appel au modèle avec les nouveaux messages de la même session. Si le modèle propose un autre fichier ou un autre contenu, si la vérification échoue ou si un nouveau message arrive entre-temps, Golem suspend l’écriture. Il faudra alors la redemander. Le modèle peut mal comprendre une correction. Pour empêcher une écriture en attente, refuse-la explicitement dans l’éditeur.
+
 Certains éditeurs répondent automatiquement selon leurs réglages. Si tu veux décider toi-même, désactive l’approbation automatique dans ton éditeur.
 
 ## Continuité

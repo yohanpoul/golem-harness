@@ -862,12 +862,197 @@ class TestACP(unittest.TestCase):
         self.assertFalse((self.dossier / "geste.txt").exists())
         self.assertFalse(self.serveur._attente)
 
+    def teste_retrait_suivi_d_une_autre_demande_avant_accord(self):
+        offre = 'OUTIL: ecrire {"chemin":"bon.txt","contenu":"lundi"}'
+        session, boucle = self._conversation([
+            "FIN: compris", offre, "FIN: bien reçu", "FIN: douze",
+            "FIN: Quelle date retenir pour le départ ?", "FIN: suite",
+        ])
+        self.prompt(session, "Départ lundi.")
+        cible = self.dossier / "bon.txt"
+        cible.write_text("brouillon")
+        with self._en_attente(session, "Inscris la date du départ.") as (q, f):
+            self.prompt(session, "La date du départ ne tient plus.")
+            self.prompt(session, "Combien font six et six ?")
+            self._choisir(q, "allow-always")
+            self.assertEqual("refusal", f.result(3)["stopReason"])
+        self.assertEqual("brouillon", cible.read_text())
+        self.assertNotIn("ecrire", self.serveur.sessions[session].auto)
+        self.assertIn("Quelle date retenir pour le départ ?", self.fragments()[-1])
+        self.assertEqual(5, len(boucle.modele.prieres))
+        verification = boucle.modele.prieres[-1]
+        self.assertEqual([m["content"] for m in verification if m["role"] == "user"], [
+            "Départ lundi.", "La date du départ ne tient plus.",
+            "Combien font six et six ?", "Inscris la date du départ."])
+        self.assertNotIn("douze", dit(verification))
+        self.assertEqual("end_turn", self.prompt(session, "Suite")["stopReason"])
+        suite = boucle.modele.prieres[-1]
+        self.assertEqual(boucle.modele.prieres[1][0], suite[0])
+        self.assertNotIn(offre, str(suite))
+        self.assertEqual(1, str(suite).count("La date du départ ne tient plus."))
+
+    def teste_un_accord_ne_change_ni_de_cible_ni_de_contenu(self):
+        offre = 'OUTIL: ecrire {"chemin":"bon.txt","contenu":"lundi"}'
+        for nom, reponse in (
+                ("date", offre.replace("lundi", "mardi")),
+                ("cible", offre.replace("bon", "autre")),
+                ("outil", 'OUTIL: lire {"chemin":"bon.txt"}'),
+                ("illisible", "OUTIL: ecrire {"),
+                ("affirmation", "FIN: Déjà écrit !"),
+                ("vide", "")):
+            with self._cas(nom):
+                session, boucle = self._conversation([offre, "FIN: OK", reponse])
+                with self._en_attente(session) as (q, f):
+                    self.prompt(session, "Le départ passe à mardi.")
+                    self._choisir(q, "allow-always")
+                    self.assertEqual("refusal", f.result(3)["stopReason"])
+                self.assertFalse((self.dossier / "bon.txt").exists())
+                self.assertFalse((self.dossier / "autre.txt").exists())
+                self.assertNotIn("ecrire", self.serveur.sessions[session].auto)
+                self.assertIn("Écriture suspendue", self.fragments()[-1])
+                self.assertNotIn("Déjà écrit", str(self.envois))
+                self.assertEqual(3, len(boucle.modele.prieres))
+                self.assertFalse(any("tool_call" in ligne for ligne in self.envois))
+
+    def teste_retrait_recu_sur_le_canal_avant_le_demarrage_de_son_fil(self):
+        offre = 'OUTIL: ecrire {"chemin":"bon.txt","contenu":"lundi"}'
+        session, boucle = self._conversation([offre, "FIN: Quelle date ?", "FIN: D’accord"])
+        traiter = self.serveur._prompt
+        question, termine = threading.Event(), threading.Event()
+        sortie = _Canal(self.envois)
+
+        def noter():
+            message = json.loads(self.envois[-1])
+            if message.get("method") == "session/request_permission":
+                question.set()
+            if message.get("id") == 77 and "result" in message:
+                termine.set()
+
+        def retarder(params, signal, rang):
+            if acp.texte_du_prompt(params) == "Plus de date.":
+                self.assertTrue(termine.wait(3))
+            return traiter(params, signal, rang)
+
+        def entrees():
+            for numero, texte in [(77, "Note la date."), (12, "Plus de date.")]:
+                yield dit({"jsonrpc": "2.0", "id": numero, "method": "session/prompt",
+                           "params": {"sessionId": session,
+                                      "prompt": [{"type": "text", "text": texte}]}})
+                self.assertTrue(question.wait(3))
+            yield dit({"jsonrpc": "2.0", "id": json.loads(self.envois[0])["id"],
+                       "result": {"outcome": {"outcome": "selected", "optionId": "allow-once"}}})
+            self.assertTrue(termine.wait(3))
+
+        sortie.flush = noter
+        with patch.object(self.serveur, "_prompt", retarder):
+            self.serveur.ecouter(entrees(), sortie)
+        self.assertIn("Plus de date.", dit(boucle.modele.prieres[1]))
+        self.assertIn("Quelle date ?", self.fragments()[0])
+        self.assertFalse((self.dossier / "bon.txt").exists())
+        self.assertFalse(self.serveur.sessions[session].repond)
+
+    def teste_reexamen_sans_verrou_et_derniere_verification_avant_effet(self):
+        offre = 'OUTIL: ecrire {"chemin":"bon.txt","contenu":"lundi"}'
+        for cause in ("message", "annulation", "droit", "cible", "fermeture"):
+            with self._cas(cause):
+                session, boucle = self._conversation([offre, "FIN: reçu", offre, "FIN: OK"])
+                entree, suite = threading.Event(), threading.Event()
+                prier = boucle.modele.prier
+
+                def bloquer(messages):
+                    reponse = prier(messages)
+                    entree.set()
+                    self.assertTrue(suite.wait(3))
+                    return reponse
+
+                with self._en_attente(session) as (q, f):
+                    self.prompt(session, "Le quai reste libre.")
+                    with patch.object(boucle.modele, "prier", bloquer):
+                        self._choisir(q, "allow-always")
+                        self.assertTrue(entree.wait(3))
+                    try:
+                        if cause == "message":
+                            self.assertEqual("end_turn", self.prompt(session, "Plus de départ.")["stopReason"])
+                        elif cause == "annulation":
+                            self.traite("session/cancel", {"sessionId": session})
+                        elif cause == "fermeture":
+                            self.serveur._fermer()
+                        elif cause == "droit":
+                            boucle.harnais.golem.inscription.permissions.remove("ecrire")
+                        else:
+                            (self.dossier / "bon.txt").symlink_to("destination.txt")
+                    finally:
+                        suite.set()
+                    raison = "cancelled" if cause in ("annulation", "fermeture") else "refusal"
+                    self.assertEqual(raison, f.result(3)["stopReason"])
+                self.assertFalse((self.dossier / "bon.txt").exists())
+                self.assertFalse((self.dossier / "destination.txt").exists())
+                self.assertFalse(self.serveur.sessions[session].auto)
+                self.assertEqual(4 if cause == "message" else 3, len(boucle.modele.prieres))
+
+    def teste_aucun_repli_sur_un_contexte_partiel_ou_une_session_persistante(self):
+        offre = 'OUTIL: ecrire {"chemin":"bon.txt","contenu":"lundi"}'
+        for cause in ("trop-long", "cumul", "persistant", "panne", "rejet"):
+            with self._cas(cause):
+                session, boucle = self._conversation([offre, "FIN:" if cause == "rejet" else "FIN: OK"])
+                with self._en_attente(session, "Inscris la date.") as (q, f):
+                    texte = "La date est retirée."
+                    if cause in ("trop-long", "cumul"):
+                        boucle.seuil_debordement = len(boucle.prompt_constitution()) + 100
+                    if cause == "trop-long":
+                        texte += "x" * boucle.seuil_debordement
+                    self.prompt(session, texte)
+                    if cause == "persistant":
+                        boucle.modele._persistant = True
+                    self._choisir(q, "allow-always")
+                    self.assertEqual("refusal", f.result(3)["stopReason"])
+                self.assertFalse((self.dossier / "bon.txt").exists())
+                self.assertFalse(self.serveur.sessions[session].auto)
+                nombre = {"trop-long": 1, "cumul": 2, "persistant": 2}.get(cause, 3)
+                self.assertEqual(nombre, len(boucle.modele.prieres))
+                if cause == "rejet":
+                    self.assertIn(texte, dit(boucle.modele.prieres[-1]))
+
+    def teste_reexamen_isole_preserve_les_observations_sans_rejouer_la_lecture(self):
+        offre = 'OUTIL: ecrire {"chemin":"bon.txt","contenu":"lundi"}'
+        session, boucle = self._conversation([
+            'OUTIL: lire {"chemin":"date.txt"}', offre, "FIN: OK", "FIN: inscrit"])
+        (self.dossier / "date.txt").write_text("lundi")
+        with self._en_attente(session, "Recopie la date.") as (q, f):
+            self.prompt(session, "Le quai est libre.")
+            boucle.modele._persistant = True
+            with patch.object(boucle.modele, "prier_isole", create=True, return_value=offre) as isoler:
+                self._choisir(q, "allow-always")
+                self.assertEqual("end_turn", f.result(3)["stopReason"])
+        isoler.assert_called_once()
+        copie = isoler.call_args.args[0]
+        self.assertEqual("Le quai est libre.", copie[1]["content"])
+        self.assertEqual(boucle.modele.prieres[1][1:], copie[2:])
+        self.assertEqual("OBSERVATION: lundi", copie[-1]["content"])
+        self.assertEqual(4, len(boucle.modele.prieres))
+        self.assertEqual(2, sum("tool_call" in e for e in self.envois))
+        self.assertEqual("lundi", (self.dossier / "bon.txt").read_text())
+        self.assertIn("ecrire", self.serveur.sessions[session].auto)
+
+    def teste_message_d_une_autre_session_sans_reexamen(self):
+        session = self._ouvrir_ecriture()
+        autre = self.avec_reponse("session/new", {"cwd": str(self.dossier / "autre")})["result"]["sessionId"]
+        second = self.serveur.sessions[autre].boucle
+        with self._en_attente(session) as (q, f):
+            with patch.object(second.modele, "prier", return_value="FIN: compris"):
+                self.prompt(autre, "Je retire tout.")
+            self._choisir(q, "allow-once")
+            self.assertEqual("end_turn", f.result(3)["stopReason"])
+        self.assertEqual(2, len(self.serveur.sessions[session].boucle.modele.prieres))
+        self.assertEqual("bonjour", (self.dossier / "geste.txt").read_text())
+
     def teste_lecture_pendant_une_attente(self):
         (self.dossier / "repere.txt").write_text("ARDOISE")
         self.serveur = construire_serveur([
             'OUTIL: ecrire {"chemin": "geste.txt", "contenu": "bonjour"}',
-            'OUTIL: lire {"chemin": "repere.txt"}', "FIN: ARDOISE", "FIN: terminé.",
-            "FIN: suite.",
+            'OUTIL: lire {"chemin": "repere.txt"}', "FIN: ARDOISE",
+            'OUTIL: ecrire {"contenu":"bonjour","chemin":"geste.txt"}',
+            "FIN: terminé.", "FIN: suite.",
         ])
         self.serveur._canal = _Canal(self.envois)
         session = self.ouvre()

@@ -41,10 +41,11 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
+from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable, Optional, Protocol
+from typing import Callable, ContextManager, Iterable, Optional, Protocol
 
 from noyau import (
     Ame,
@@ -1096,6 +1097,9 @@ class _Execution:
         return True
 
 
+GardeEcriture = Callable[[dict, list[dict], int], ContextManager[Optional[str]]]
+
+
 class BoucleAgent:
     """La boucle d'agent : le point où le noyau devient un harnais vivant.
 
@@ -1147,6 +1151,7 @@ class BoucleAgent:
         self._journal = journal
         self._sur_delta = sur_delta
         self._sur_permission = sur_permission
+        self._garde_ecriture: Optional[GardeEcriture] = None
         self.capteur = capteur if capteur is not None else Capteur()
         self._execution: ContextVar[_Execution] = ContextVar("execution")
         # Dernier bilan publié pour l'interface, jamais une preuve du tour actif.
@@ -1179,6 +1184,7 @@ class BoucleAgent:
         sur_permission: Optional[Callable[[str, dict], str]] = None,
         journal: Optional[Callable[[str], None]] = None,
         sur_delta: Optional[Callable[[str], None]] = None,
+        garde_ecriture: Optional[GardeEcriture] = None,
     ) -> None:
         """Brancher un écouteur sur la course en cours.
 
@@ -1190,6 +1196,8 @@ class BoucleAgent:
             self._journal = _enchainer(self._journal, journal)
         if sur_delta is not None:
             self._sur_delta = _enchainer(self._sur_delta, sur_delta)
+        if garde_ecriture is not None:
+            self._garde_ecriture = garde_ecriture
         if sur_permission is not None:
             ancien = self._sur_permission
             if ancien is None:
@@ -1202,6 +1210,39 @@ class BoucleAgent:
                             verdicts else "allow")
                 self._sur_permission = _les_deux
 
+
+    def revoir_ecriture(self, args: dict, messages: list[dict], debut: int,
+                        suite: list[str]) -> Optional[str]:
+        """Comparer une seule proposition à l'accord, sans exécuter la réponse."""
+        copie = [dict(m) for m in messages]
+        position = debut + len(suite) + 1
+        copie[0]["content"] += (
+            f"\nVérification seule. La tâche initiale est le message {position} en comptant "
+            f"le système. Les {len(suite)} messages utilisateur qui la précèdent immédiatement "
+            "sont arrivés APRÈS cette tâche, dans cet ordre. "
+            "Ils priment sur elle. Réévalue seulement l’écriture de cette tâche avec les "
+            "observations déjà obtenues. N’effectue aucune action. Si elle reste justifiée, "
+            "propose OUTIL: ecrire avec les arguments actuels. Sinon réponds FIN: et, "
+            "si une valeur manque, pose uniquement la question nécessaire.")
+        copie[debut:debut] = [{"role": "user", "content": texte} for texte in suite]
+        if sum(len(m["content"]) for m in copie) > self.seuil_debordement:
+            return "Les consignes ne tiennent pas ensemble dans le contexte disponible."
+        try:
+            reponse = self._prier_modele(copie, isole=True)
+        except (ModeleError, OSError, TimeoutError):
+            return "Impossible de vérifier les dernières consignes."
+        if isinstance(reponse, str) and reponse.startswith("OUTIL:"):
+            nom, proposition, erreur = self._analyser_appel(reponse[len("OUTIL:"):])
+            if (not erreur and nom == "ecrire" and proposition == args
+                    and set(args) == {"chemin", "contenu"}
+                    and all(isinstance(v, str) for v in args.values())):
+                return None
+        if isinstance(reponse, str) and reponse.startswith("FIN:"):
+            question = reponse[len("FIN:"):].strip()
+            if (question.endswith("?") and "\n" not in question
+                    and self.capteur.verifier(question, []).tenu):
+                return question
+        return "Les dernières consignes ne confirment pas la même écriture."
 
     def _prier_modele(self, messages: list[dict], *, isole: bool = False) -> str:
         """Appelle `modele.prier`, ou `prier_isole` pour un tour éphémère sur session persistante."""
@@ -1441,10 +1482,21 @@ class BoucleAgent:
                             f"[tour {tour}] client : "
                             f"{observation}")
                     else:
-                        try:
-                            observation = self.outils.appeler(nom, args)
-                        except Exception as exc:  # erreur de l'outil, pas de la boucle
-                            observation = f"erreur de l'outil : {exc}"
+                        debut_tache = len(messages) - 1 - 2 * (tour - 1)
+                        garde = (self._garde_ecriture(args, messages, debut_tache)
+                                 if nom == "ecrire" and self._garde_ecriture else nullcontext(None))
+                        with garde as motif:
+                            if motif is not None:
+                                avis = "Écriture suspendue. " + motif
+                                if not ephemere:
+                                    self._garder(tache, avis, reconstruire=True)
+                                rapport = self._rapport(False, None, tour, echec=avis)
+                                rapport.avis = avis
+                                return rapport
+                            try:
+                                observation = self.outils.appeler(nom, args)
+                            except Exception as exc:  # erreur de l'outil, pas de la boucle
+                                observation = f"erreur de l'outil : {exc}"
                         execution.observations.append(observation)
                         self._journaler(f"[tour {tour}] outil {nom} : {_couper(observation)}")
                     messages.append({"role": "assistant", "content": reponse})
