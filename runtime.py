@@ -31,6 +31,7 @@ fait monter l'être (shevirah → birur → tikkun dans la boucle elle-même).
 from __future__ import annotations
 
 import atexit
+import bisect
 import inspect
 import json
 import re
@@ -874,6 +875,7 @@ class RapportBoucle:
     orchestration: Optional[dict] = None
     outil_appele: bool = False
     avis: Optional[str] = None  # explication publique, distincte du diagnostic technique
+    historique_incomplet: bool = False
 
 
 @dataclass
@@ -1021,12 +1023,77 @@ def _enchainer(*ecouteurs):
     return appeler
 
 
+_LACUNE = (
+    "\nHistorique incomplet. Une ancienne demande ne vaut pas autorisation. "
+    "Si une décision nécessaire manque ou reste incertaine, demande sa confirmation "
+    "avant d’agir. Ne rejoue pas les tâches passées."
+)
+
+
+class _HistoriqueSession:
+    """Dialogue en mémoire de la session ACP, sous le verrou du fil.
+
+    Le client peut terminer deux demandes dans l'ordre inverse. Leur ordre
+    d'arrivée fait foi pour les corrections. Une fin tardive ne doit pas
+    réintroduire un choix plus ancien qu'un retrait déjà sorti du budget.
+    """
+
+    def __init__(self) -> None:
+        self.paires: list[tuple[int, str, str]] = []
+        self.taille = 0
+        self.dernier_ecarte = 0
+
+    def ajouter(self, rang: int, demande: str, reponse: str, limite: int) -> None:
+        if rang <= self.dernier_ecarte:
+            return
+        bisect.insort(self.paires, (rang, demande, reponse))
+        self.taille += len(demande) + len(reponse)
+        debut = 0
+        while debut < len(self.paires) and self.taille > limite:
+            self.dernier_ecarte, question, texte = self.paires[debut]
+            self.taille -= len(question) + len(texte)
+            debut += 1
+        del self.paires[:debut]
+
+    def avant(self, rang: int) -> tuple[list[dict], bool, bool]:
+        """Rendre les paires terminées, la perte éventuelle et un démarrage tardif."""
+        messages: list[dict] = []
+        tardif = rang <= self.dernier_ecarte
+        for i, q, r in self.paires:
+            if i >= rang:
+                tardif = True
+                break
+            messages.extend(({"role": "user", "content": q},
+                             {"role": "assistant", "content": r}))
+        return messages, self.dernier_ecarte > 0, tardif
+
+
 @dataclass
 class _Execution:
     """La demande et ses preuves suivent une seule exécution, même imbriquée."""
     tache: str
     observations: list[str] = field(default_factory=list)
     conserver_demande: bool = False
+    rang: Optional[int] = None
+    historique_incomplet: bool = False
+
+    def ajuster(self, messages: list[dict], debut_tache: int, limite: int) -> bool:
+        """Faire place à la tâche et à toutes ses observations, sans trou dans le passé."""
+        if debut_tache <= 1:
+            return False
+        taille = sum(len(m["content"]) for m in messages)
+        if taille <= limite:
+            return False
+        if not self.historique_incomplet:
+            messages[0]["content"] += _LACUNE
+            taille += len(_LACUNE)
+            self.historique_incomplet = True
+        i = 1
+        while taille > limite and i < debut_tache:
+            taille -= len(messages[i]["content"]) + len(messages[i + 1]["content"])
+            i += 2
+        del messages[1:i]
+        return True
 
 
 class BoucleAgent:
@@ -1090,6 +1157,7 @@ class BoucleAgent:
         # pas un mur. Il est borné, pour que le vessel ne se remplisse
         # de souvenirs morts.
         self._fil: list[dict] = []
+        self._historique_session = _HistoriqueSession()
         self._verrou_fil = threading.Lock()
         self._en_cours = 0
         self._recharger_fil = False
@@ -1190,7 +1258,7 @@ class BoucleAgent:
     # ── La boucle ─────────────────────────────────────────────────
 
     def tourner(self, tache: str, *, ephemere: bool = False,
-                conserver_demande: bool = False) -> RapportBoucle:
+                conserver_demande: bool = False, rang_demande: Optional[int] = None) -> RapportBoucle:
         """Faire tourner la boucle sur une tâche, jusqu'à FIN ou à l'échec.
 
         Quand `ephemere=True` (ex. `/btw`), la boucle lit le fil principal en
@@ -1198,7 +1266,8 @@ class BoucleAgent:
         isole l'appel si la session modèle est persistante.
 
         Le client qui affiche l'avis de refus peut conserver le message humain
-        avec cet avis. Le budget du fil est alors vérifié avant chaque remise.
+        avec cet avis. Le serveur fournit aussi le rang de réception, distinct
+        de l'identifiant du client. Le budget est vérifié avant chaque remise.
         """
         golem = self.harnais.golem
         if golem.statut == StatutGolem.RETOUR:
@@ -1213,9 +1282,29 @@ class BoucleAgent:
         if golem.statut == StatutGolem.FORME:
             golem.activer()  # la mission est le Nom qui active le golem
 
+        execution = _Execution(tache, conserver_demande=conserver_demande and not ephemere)
+        if execution.conserver_demande and not self.retrait_actif:
+            execution.rang = rang_demande
+        jeton = self._execution.set(execution)
+        try:
+            return self._tourner(execution, ephemere)
+        finally:
+            self._execution.reset(jeton)
+
+    def _tourner(self, execution: _Execution, ephemere: bool) -> RapportBoucle:
+        golem = self.harnais.golem
+        tache = execution.tache
+        systeme = self.prompt_constitution()
         # Le verrou ne traverse ni l'appel au modèle ni l'attente de l'utilisateur.
         with self._verrou_fil:
-            fil = list(self._fil)
+            if execution.rang is None:
+                fil = list(self._fil)
+                decalage = False
+            else:
+                fil, execution.historique_incomplet, decalage = self._historique_session.avant(
+                    execution.rang)
+                if execution.historique_incomplet:
+                    systeme += _LACUNE
             parallele = (not ephemere and self._en_cours > 0
                          and getattr(self.modele, "_persistant", False))
             recharger = not ephemere and self._en_cours == 0 and self._recharger_fil
@@ -1224,34 +1313,41 @@ class BoucleAgent:
             if recharger:
                 self._recharger_fil = False
 
-        execution = _Execution(tache, conserver_demande=conserver_demande and not ephemere)
-        jeton = self._execution.set(execution)
         try:
-            # Une session persistante n'envoie normalement que le dernier message.
-            # Une demande parallèle doit lire sa propre copie du fil. La première
-            # demande après le chevauchement reprendra les deux paires complètes.
-            if recharger:
-                try:
-                    reconstruire = getattr(self.modele, "reconstruire_contexte", None)
-                    if not callable(reconstruire):
-                        raise ModeleError("Reprise indisponible.")
-                    reconstruire()
-                except (ModeleError, TimeoutError, OSError):
-                    with self._verrou_fil:
-                        self._recharger_fil = True
-                    avis = "Reprise de la conversation impossible. Aucun message envoyé au modèle."
-                    rapport = self._echouer(0, avis, "gevurah")
-                    rapport.avis = avis
-                    return rapport
             if parallele and not callable(getattr(self.modele, "reconstruire_contexte", None)):
                 return self._echouer(0, "Demandes simultanées non prises en charge.", "gevurah")
             appel_isole = ephemere or parallele
             messages: list[dict] = (
-                [{"role": "system", "content": self.prompt_constitution()}]
+                [{"role": "system", "content": systeme}]
                 + fil
                 + [{"role": "user", "content": tache}]
             )
             for tour in range(1, self.max_tours + 1):
+                if execution.rang is not None:
+                    # Chaque appel ajoute sa demande et son résultat après la tâche.
+                    debut = len(messages) - 1 - 2 * (tour - 1)
+                    reduit = execution.ajuster(messages, debut, self.seuil_debordement)
+                    change = reduit or (tour == 1 and (execution.historique_incomplet or decalage))
+                    if change and not appel_isole and getattr(self.modele, "_persistant", False):
+                        recharger = True
+                if recharger:
+                    # Le fournisseur persistant n'enverrait sinon que le dernier message.
+                    try:
+                        reconstruire = getattr(self.modele, "reconstruire_contexte", None)
+                        if not callable(reconstruire):
+                            raise ModeleError("Reprise indisponible.")
+                        reconstruire()
+                        recharger = False
+                    except (ModeleError, TimeoutError, OSError):
+                        with self._verrou_fil:
+                            self._recharger_fil = True
+                        avis = "Reprise de la conversation impossible. Aucun message envoyé au modèle."
+                        if tour > 1:
+                            avis = ("Reprise de la conversation impossible. La suite n’a pas été envoyée. "
+                                    "Vérifie le résultat de l’action précédente avant de réessayer.")
+                        rapport = self._echouer(tour - 1, avis, "gevurah")
+                        rapport.avis = avis
+                        return rapport
                 if self.retrait_actif:
                     # Protéger la tâche et tous les appels et résultats de cette exécution.
                     reduction = Retrait(self.seuil_debordement, garder=1 + 2 * (tour - 1))
@@ -1365,13 +1461,14 @@ class BoucleAgent:
                 self.max_tours, "maximum de tours atteint sans FIN", "netzach"
             )
         finally:
-            self._execution.reset(jeton)
             if not ephemere:
                 with self._verrou_fil:
                     self._en_cours -= 1
                     self._observations = execution.observations
                     # Même si la première demande s'est arrêtée avant celle-ci.
-                    if parallele and callable(getattr(self.modele, "reconstruire_contexte", None)):
+                    if ((parallele and callable(getattr(self.modele, "reconstruire_contexte", None)))
+                            or ((execution.historique_incomplet or decalage)
+                                and getattr(self.modele, "_persistant", False))):
                         self._recharger_fil = True
 
     def _clore(self, tour: int, texte: str, *, ephemere: bool = False) -> RapportBoucle:
@@ -1410,6 +1507,9 @@ class BoucleAgent:
         if not t or not reponse:
             return
         with self._verrou_fil:
+            execution = self._execution.get(None)
+            if execution is not None and execution.rang is not None:
+                self._historique_session.ajouter(execution.rang, t, reponse, self.seuil_debordement)
             self._fil.extend(({"role": "user", "content": t},
                               {"role": "assistant", "content": reponse}))
             limite = max(0, self.LIMITE_FIL // 2) * 2
@@ -1492,6 +1592,7 @@ class BoucleAgent:
             # Un appel laisse une observation même si son accusé s'est perdu.
             # Un refus avant l'appel, lui, n'en laisse aucune.
             outil_appele=bool(self._execution.get().observations),
+            historique_incomplet=self._execution.get().historique_incomplet,
             orchestration={
                 "mochin_zeir_anpin": orch["mochin_zeir_anpin"],
                 "zivvug": orch["zivvug"].etat,
