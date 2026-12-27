@@ -873,6 +873,7 @@ class RapportBoucle:
     echec: Optional[str] = None
     orchestration: Optional[dict] = None
     outil_appele: bool = False
+    avis: Optional[str] = None  # explication publique, distincte du diagnostic technique
 
 
 @dataclass
@@ -1025,6 +1026,7 @@ class _Execution:
     """La demande et ses preuves suivent une seule exécution, même imbriquée."""
     tache: str
     observations: list[str] = field(default_factory=list)
+    conserver_demande: bool = False
 
 
 class BoucleAgent:
@@ -1141,15 +1143,20 @@ class BoucleAgent:
                 raise ModeleError(
                     "Question annexe isolée non prise en charge sur cette session persistante."
                 )
-            return prier_isole(messages)
+            texte = prier_isole(messages)
+            if not isinstance(texte, str):
+                raise ModeleError("Réponse isolée sans texte.")
+            return texte
+        prier: Callable[..., str] = self.modele.prier
         if self._sur_delta is not None:
             try:
-                sig = inspect.signature(self.modele.prier)
-                if "sur_delta" in sig.parameters:
-                    return self.modele.prier(messages, sur_delta=self._sur_delta)
+                avec_flux = "sur_delta" in inspect.signature(prier).parameters
             except (TypeError, ValueError):
-                pass
-        return self.modele.prier(messages)
+                avec_flux = False
+            # Une exception dans le fournisseur peut suivre une remise effective.
+            if avec_flux:
+                return prier(messages, sur_delta=self._sur_delta)
+        return prier(messages)
 
     # ── Le prompt de la constitution ──────────────────────────────
 
@@ -1182,12 +1189,16 @@ class BoucleAgent:
 
     # ── La boucle ─────────────────────────────────────────────────
 
-    def tourner(self, tache: str, *, ephemere: bool = False) -> RapportBoucle:
+    def tourner(self, tache: str, *, ephemere: bool = False,
+                conserver_demande: bool = False) -> RapportBoucle:
         """Faire tourner la boucle sur une tâche, jusqu'à FIN ou à l'échec.
 
         Quand `ephemere=True` (ex. `/btw`), la boucle lit le fil principal en
         lecture seule, n'y inscrit ni échange ni observations et
         isole l'appel si la session modèle est persistante.
+
+        Le client qui affiche l'avis de refus peut conserver le message humain
+        avec cet avis. Le budget du fil est alors vérifié avant chaque remise.
         """
         golem = self.harnais.golem
         if golem.statut == StatutGolem.RETOUR:
@@ -1213,7 +1224,7 @@ class BoucleAgent:
             if recharger:
                 self._recharger_fil = False
 
-        execution = _Execution(tache)
+        execution = _Execution(tache, conserver_demande=conserver_demande and not ephemere)
         jeton = self._execution.set(execution)
         try:
             # Une session persistante n'envoie normalement que le dernier message.
@@ -1221,11 +1232,17 @@ class BoucleAgent:
             # demande après le chevauchement reprendra les deux paires complètes.
             if recharger:
                 try:
-                    self.modele.reconstruire_contexte()
+                    reconstruire = getattr(self.modele, "reconstruire_contexte", None)
+                    if not callable(reconstruire):
+                        raise ModeleError("Reprise indisponible.")
+                    reconstruire()
                 except (ModeleError, TimeoutError, OSError):
                     with self._verrou_fil:
                         self._recharger_fil = True
-                    return self._echouer(0, "Reprise de la conversation impossible.", "gevurah")
+                    avis = "Reprise de la conversation impossible. Aucun message envoyé au modèle."
+                    rapport = self._echouer(0, avis, "gevurah")
+                    rapport.avis = avis
+                    return rapport
             if parallele and not callable(getattr(self.modele, "reconstruire_contexte", None)):
                 return self._echouer(0, "Demandes simultanées non prises en charge.", "gevurah")
             appel_isole = ephemere or parallele
@@ -1267,6 +1284,15 @@ class BoucleAgent:
                             f"anciens messages jetés, pression "
                             f"{resultat.pression_avant} -> {reduction.pression(messages)}"
                         )
+                contexte = sum(len(str(m.get("content", ""))) for m in messages)
+                if execution.conserver_demande and contexte > self.seuil_debordement:
+                    avis = ("Le contexte dépasse la limite de la session. "
+                            "La suite n’a pas été envoyée au modèle.")
+                    if execution.observations:
+                        avis += " Vérifie le résultat de l’action précédente avant de réessayer."
+                    rapport = self._rapport(False, None, tour - 1, debordement=True, echec=avis)
+                    rapport.avis = avis
+                    return rapport
                 self._journaler(f"[tour {tour}] demande au modèle")
                 try:
                     reponse = self._prier_modele(messages, isole=appel_isole)
@@ -1276,7 +1302,6 @@ class BoucleAgent:
                 self._journaler(f"[tour {tour}] le modèle répond : {_couper(reponse)}")
 
                 # Le débordement : trop de lumière pour le vessel.
-                contexte = sum(len(str(m.get("content", ""))) for m in messages)
                 if golem.deborde(contexte / self.seuil_debordement):
                     self._journaler(
                         f"[tour {tour}] débordement : {contexte} > "
@@ -1367,9 +1392,20 @@ class BoucleAgent:
             return self._rapport(termine=True, reponse=texte, tours=tour)
         motifs = " ; ".join(verdict.motifs)
         self._journaler(f"[tour {tour}] la fin est refusée : {motifs}")
-        return self._echouer(tour, f"capteur : {motifs}", "yesod")
+        rapport = self._echouer(tour, f"capteur : {motifs}", "yesod")
+        if execution.conserver_demande:
+            raison = ("le modèle a renvoyé une réponse vide" if not texte
+                      else "le résultat annoncé n’a pas pu être vérifié")
+            avis = f"Réponse écartée car {raison}. Aucun renvoi automatique."
+            if rapport.outil_appele:
+                avis += " Une action a pu avoir lieu. Vérifie le résultat avant toute nouvelle tentative."
+            # Conserver ce que la personne a dit et ce qui lui est effectivement
+            # signalé. La réponse refusée ne doit pas revenir via le modèle.
+            self._garder(execution.tache, avis, reconstruire=True)
+            rapport.avis = avis
+        return rapport
 
-    def _garder(self, t: str, reponse: str) -> None:
+    def _garder(self, t: str, reponse: str, *, reconstruire: bool = False) -> None:
         """Garder un échange fini dans le fil, borné à douze."""
         if not t or not reponse:
             return
@@ -1378,6 +1414,8 @@ class BoucleAgent:
                               {"role": "assistant", "content": reponse}))
             limite = max(0, self.LIMITE_FIL // 2) * 2
             del self._fil[: max(0, len(self._fil) - limite)]
+            if reconstruire and getattr(self.modele, "_persistant", False):
+                self._recharger_fil = True
 
     def tikkun_du_vessel(self) -> None:
         """Le tikkun complet (niveau 6) : le vessel ET le mochin se réparent.

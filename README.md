@@ -34,6 +34,10 @@ Certains éditeurs répondent automatiquement selon leurs réglages. Si tu veux 
 
 ## Continuité
 
+Avec `--serve`, les demandes de confirmation restent immédiates. Le texte de la réponse arrive après vérification. Si la réponse est vide ou si Golem ne peut pas vérifier le résultat annoncé, il explique le refus. Ton message reste dans le fil de la session avec cette explication, dans la limite des douze derniers échanges. Le texte écarté ne fait pas partie du fil.
+
+Un refus ne relance pas ta demande. Si un outil est déjà intervenu, vérifie le résultat avant de réessayer. Si le contexte dépasse la limite de la session, Golem te prévient avant d’envoyer la suite au modèle.
+
 Les données locales incluent les paramètres, la mémoire et le journal. Garde-les hors du dépôt. Pour mettre à jour une installation suivie par Git, utilise `python3 golem.py --update`. Conserve tes sauvegardes.
 
 ## État et tests

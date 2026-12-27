@@ -102,12 +102,18 @@ class TestACP(unittest.TestCase):
             message["params"] = parametres
         return self.serveur.traite(message)
 
+    def avec_reponse(self, methode, parametres=None) -> dict:
+        rendu = self.traite(methode, parametres)
+        if rendu is None:
+            self.fail(f"Réponse attendue pour {methode}")
+        return rendu
+
     def ouvre(self):
-        rendu = self.traite("session/new", {"cwd": str(self.dossier)})
+        rendu = self.avec_reponse("session/new", {"cwd": str(self.dossier)})
         return rendu["result"]["sessionId"]
 
     def prompt(self, identifiant, texte="fais le travail"):
-        rendu = self.traite("session/prompt", {
+        rendu = self.avec_reponse("session/prompt", {
             "sessionId": identifiant,
             "prompt": [{"type": "text", "text": texte}]})
         return rendu["result"]
@@ -126,7 +132,7 @@ class TestACP(unittest.TestCase):
     # ── La main de naissance ──────────────────────────────────────────
 
     def teste_initialize_dit_qui_est_l_agent(self):
-        resultat = self.traite("initialize")["result"]
+        resultat = self.avec_reponse("initialize")["result"]
         self.assertEqual(1, resultat["protocolVersion"])
         self.assertTrue(resultat["agentCapabilities"]["loadSession"])
         self.assertFalse(
@@ -135,7 +141,7 @@ class TestACP(unittest.TestCase):
         self.assertEqual("Golem, agent autonome", resultat["agentInfo"]["title"])
 
     def teste_une_methode_inconnue_renvoie_une_erreur(self):
-        erreur = self.traite("bruit")["error"]
+        erreur = self.avec_reponse("bruit")["error"]
         self.assertEqual(-32601, erreur["code"])
         self.assertIn("bruit", erreur["message"])
 
@@ -170,6 +176,182 @@ class TestACP(unittest.TestCase):
         with self.subTest(cas=nom), patch.object(self, "dossier", self.dossier / nom):
             self.envois = []
             yield
+
+    def _conversation(self, reponses):
+        self.serveur = construire_serveur(reponses)
+        self.serveur._canal = _Canal(self.envois)
+        session = self.ouvre()
+        return session, self.serveur.sessions[session].boucle
+
+    def teste_la_consigne_survit_a_la_reponse_vide_sans_rejouer_la_demande(self):
+        for i, suite in enumerate(("La couverture reste bleue.", "Je te retire la validation.")):
+            for fin, issue in (("FIN: Entendu.", "end_turn"), ("FIN:", "refusal")):
+                with self._cas(f"cas-{i}-{len(fin)}"):
+                    session, boucle = self._conversation(["FIN: Entendu.", fin, "FIN: lu"])
+                    self.prompt(session, "Je te confie la validation.")
+                    rendu = self.prompt(session, suite)
+                    self.assertEqual(issue, rendu["stopReason"])
+                    avis = self.fragments()[-1]
+                    if rendu["stopReason"] == "refusal":
+                        self.assertIn("vide", avis)
+                    else:
+                        self.assertEqual("Entendu.", avis)
+                    self.prompt(session, "Qui valide ?")
+                    self.assertEqual(3, len(boucle.modele.prieres))
+                    self.assertEqual(boucle.modele.prieres[-1][1:], [
+                        {"role": "user", "content": "Je te confie la validation."},
+                        {"role": "assistant", "content": "Entendu."},
+                        {"role": "user", "content": suite},
+                        {"role": "assistant", "content": avis},
+                        {"role": "user", "content": "Qui valide ?"},
+                    ])
+
+    def teste_le_flux_refuse_ne_fuit_pas_au_client_ni_au_tour_suivant(self):
+        session, boucle = self._conversation(["FIN: suite"])
+        boucle.capteur = runtime.Capteur(self.dossier)
+        reponses = iter(["FIN: preuve-invalide.txt", "FIN: bonne réponse"])
+        messages_recus = []
+
+        def prier(messages, sur_delta):
+            messages_recus.append(list(messages))
+            texte = next(reponses)
+            sur_delta(texte[:6])
+            sur_delta(texte[6:])
+            return texte
+
+        with patch.object(boucle.modele, "prier", prier):
+            resultat = self.prompt(session, "La valeur corrigée est 37.")
+            self.assertEqual("refusal", resultat["stopReason"])
+            self.assertEqual("end_turn", self.prompt(session, "Quelle valeur ?")["stopReason"])
+        self.assertEqual(2, len(messages_recus))
+        self.assertNotIn("preuve-invalide", dit(self.envois) + dit(resultat) + dit(messages_recus))
+        self.assertIn("37", dit(messages_recus[-1]))
+        self.assertEqual(2, len(self.fragments()))
+        self.assertIn("écartée", self.fragments()[0])
+        self.assertEqual("bonne réponse", self.fragments()[1])
+
+    def teste_deux_refus_sont_bornes_et_separes_par_session(self):
+        a, boucle = self._conversation(["FIN:", "FIN:", "FIN: fin"])
+        b = self.ouvre()
+        boucle.LIMITE_FIL = 4
+        self.prompt(a, "première correction")
+        self.prompt(b, "autre dossier")
+        self.prompt(a, "seconde correction")
+        self.prompt(a, "suite")
+        self.assertEqual(["première correction", "seconde correction", "suite"],
+                         [m["content"] for m in boucle.modele.prieres[-1] if m["role"] == "user"])
+        self.assertEqual(4, len(boucle._fil))
+        self.assertEqual("seconde correction", boucle._fil[0]["content"])
+        self.assertNotIn("correction", dit(self.serveur.sessions[b].boucle._fil))
+
+    def teste_le_budget_apres_refus_est_verifie_avant_toute_remise(self):
+        session, boucle = self._conversation(["FIN:", "FIN: exacte"])
+        self.prompt(session, "Je te retire la validation.")
+        taille = sum(len(m["content"]) for m in boucle._fil)
+        boucle.seuil_debordement = len(boucle.prompt_constitution()) + taille + len("suite")
+        refus = self.prompt(session, "suite!")
+        self.assertEqual("refusal", refus["stopReason"])
+        self.assertIn("contexte", self.fragments()[-1].lower())
+        self.assertEqual(1, len(boucle.modele.prieres))
+        self.assertEqual("end_turn", self.prompt(session, "suite")["stopReason"])
+        self.assertEqual(2, len(boucle.modele.prieres))
+        self.assertIn("retire", dit(boucle.modele.prieres[-1]))
+
+    def teste_un_modele_persistant_repart_du_fil_valide_apres_refus(self):
+        session, boucle = self._conversation(["FIN:"])
+        boucle.capteur = runtime.Capteur(self.dossier)
+        modele = boucle.modele = runtime.ModeleCLI(["agy"], model="exemple")
+        reponses = iter(["FIN: preuve-invalide.txt", "FIN: lu"])
+        envois = []
+
+        def envoyer(messages, sur_delta=None):
+            envois.append(modele._message_pour_session(messages))
+            modele._tours_session += 1
+            return next(reponses)
+
+        with patch.object(modele, "_prier_persistant", envoyer):
+            self.assertEqual("refusal", self.prompt(session, "Consigne corrigée")["stopReason"])
+            self.prompt(session, "suite")
+        self.assertEqual(2, len(envois))
+        self.assertIn("Consigne corrigée", envois[-1])
+        self.assertNotIn("preuve-invalide", envois[-1])
+
+    def teste_un_incident_de_flux_ne_declenche_pas_deux_appels(self):
+        session, boucle = self._conversation(["FIN:"])
+        appels = []
+
+        def incident(messages, sur_delta=None):
+            appels.append(messages)
+            raise TypeError("flux interrompu après envoi")
+
+        with patch.object(boucle.modele, "prier", incident):
+            retour = self.avec_reponse("session/prompt", {
+                "sessionId": session, "prompt": [{"type": "text", "text": "demande"}]})
+        self.assertIn("error", retour)
+        self.assertEqual(1, len(appels))
+
+    def teste_un_rejet_pendant_une_attente_reste_lie_a_sa_demande(self):
+        session, boucle = self._conversation([
+            'OUTIL: ecrire {"chemin": "geste.txt", "contenu": "bonjour"}',
+            "FIN:", "FIN: refus du client.", "FIN: fin",
+        ])
+        with self._en_attente(session, "écris") as (question, futur):
+            self.assertEqual("refusal", self.prompt(session, "corrige le titre")["stopReason"])
+            self.assertFalse(futur.done())
+            self._choisir(question, "reject-once")
+            futur.result(3)
+        self.prompt(session, "suite")
+        self.assertFalse((self.dossier / "geste.txt").exists())
+        self.assertEqual(["corrige le titre", "écris", "suite"],
+                         [m["content"] for m in boucle.modele.prieres[-1] if m["role"] == "user"])
+
+    def teste_un_refus_apres_action_ne_rejoue_pas_et_ne_donne_aucun_droit(self):
+        session, boucle = self._conversation([
+            'OUTIL: ecrire {"chemin": "geste.txt", "contenu": "test"}',
+            "FIN:", "FIN: suite terminée.",
+        ])
+        with patch.object(boucle.outils, "appeler", wraps=boucle.outils.appeler) as appel:
+            with self._en_attente(session, "écris") as (question, futur):
+                self._choisir(question, "allow-once")
+                self.assertEqual("refusal", futur.result(3)["stopReason"])
+            self.assertIn("action", self.fragments()[-1])
+            self.assertEqual("end_turn", self.prompt(session, "autre demande")["stopReason"])
+        self.assertEqual(1, appel.call_count)
+        self.assertEqual("test", (self.dossier / "geste.txt").read_text())
+        self.assertFalse(self.serveur.sessions[session].auto)
+        self.assertFalse(self.serveur.sessions[session].non)
+        self.assertEqual(3, len(boucle.modele.prieres))
+        self.assertEqual(["écris", "autre demande"],
+                         [m["content"] for m in boucle.modele.prieres[-1] if m["role"] == "user"])
+
+    def teste_la_reprise_en_echec_ne_renvoie_rien_au_modele_persistant(self):
+        session, boucle = self._conversation(["FIN:", "FIN: suite"])
+        modele = boucle.modele
+        modele._persistant = True
+        with patch.object(modele, "reconstruire_contexte", create=True,
+                          side_effect=[OSError("indisponible"), None]) as recharger:
+            self.assertEqual("refusal", self.prompt(session, "corrigé")["stopReason"])
+            self.assertEqual("refusal", self.prompt(session, "autre")["stopReason"])
+            self.assertEqual(1, len(modele.prieres))
+            self.assertIn("Aucun message envoyé", self.fragments()[-1])
+            self.assertEqual("end_turn", self.prompt(session, "suite")["stopReason"])
+            self.assertEqual(2, recharger.call_count)
+        self.assertEqual(["corrigé", "suite"],
+                         [m["content"] for m in modele.prieres[-1] if m["role"] == "user"])
+
+    def teste_annuler_avant_verdict_ne_fabrique_pas_un_refus(self):
+        session, boucle = self._conversation(["FIN: suite"])
+
+        def interrompre(messages, sur_delta=None):
+            self.traite("session/cancel", {"sessionId": session})
+            return "FIN:"
+
+        with patch.object(boucle.modele, "prier", interrompre):
+            self.assertEqual("cancelled", self.prompt(session, "annulée")["stopReason"])
+        self.assertEqual([], self.fragments())
+        self.assertEqual([], boucle._fil)
+        self.assertEqual("end_turn", self.prompt(session, "suite")["stopReason"])
+        self.assertNotIn("annulée", dit(boucle.modele.prieres[-1]))
 
     def _ouvrir_ecriture(self, suite=()):
         self.serveur = construire_serveur([
@@ -403,7 +585,7 @@ class TestACP(unittest.TestCase):
     def teste_deux_sessions_reponses_inverses(self):
         a = self._ouvrir_ecriture()
         autre = self.dossier / "autre"
-        b = self.traite("session/new", {"cwd": str(autre)})["result"]["sessionId"]
+        b = self.avec_reponse("session/new", {"cwd": str(autre)})["result"]["sessionId"]
         with self._en_attente(a) as (qa, fa), self._en_attente(b) as (qb, fb):
             self.assertNotEqual(qa["id"], qb["id"])
             self._choisir(qb, "allow-once")
