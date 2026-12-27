@@ -26,12 +26,9 @@ Deux règles, ici comme partout :
   chaque fragment du modèle devient `agent_message_chunk`. Aucun mot de la
   source n'atteint le client : `lexique.py` tient cette règle.
 
-Deux choses que la V2 ne fait plus en secret, dites plutôt
-que cachées : `session/request_permission` existe (le client
-approuve chaque geste) ; restent l'annulation qui n'agit qu'entre
-deux tours, pas au milieu d'une prière, et les images du
-prompt, nommées mais pas encore lues.
-
+Une demande de confirmation reste en suspens jusqu'à la réponse du client.
+Une annulation interrompt aussi une attente de permission. Un appel de modèle
+déjà engagé peut toutefois devoir se terminer avant l'arrêt du tour.
 """
 
 from __future__ import annotations
@@ -39,8 +36,12 @@ from __future__ import annotations
 import json
 import sys
 import threading
+from copy import deepcopy
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
+
+from noyau import StatutGolem
 
 # La version du protocole parlée par `initialize`. Zed en attend 1.
 PROTOCOL_VERSION = 1
@@ -54,15 +55,17 @@ NATURES_OUTILS = {
     "deleguer": "other",
 }
 
-# Les quatre voies du client devant un geste qui touche.
+# L'autorisation permanente est limitée à un outil dans cette session.
 OPTIONS_GESTES = [
-    {"id": "allow-once", "name": "Autoriser une fois"},
-    {"id": "allow-always", "name": "Toujours autoriser"},
-    {"id": "reject-once", "name": "Refuser une fois"},
-    {"id": "reject-always", "name": "Toujours refuser"},
+    {"optionId": "allow-once", "kind": "allow_once", "name": "Autoriser une fois"},
+    {"optionId": "allow-always", "kind": "allow_always",
+     "name": "Autoriser cet outil pour toute la session"},
+    {"optionId": "reject-once", "kind": "reject_once", "name": "Refuser une fois"},
+    {"optionId": "reject-always", "kind": "reject_always",
+     "name": "Refuser cet outil pour toute la session"},
 ]
 
-# Sans réponse du client au-delà de ce délai, le golem passe.
+# Seuil de rappel uniquement. La question reste ouverte sur le même canal.
 DELAIS_PERMISSION = 120
 
 # Ce qu'un client peut demander à l'agent, dit franchement.
@@ -81,7 +84,7 @@ INTERNE = -32003
 
 
 class Annulation(Exception):
-    """Le client a coupé : la boucle s'arrête au tour prochain."""
+    """Le client a interrompu le tour ou une confirmation en attente."""
 
 
 class Session:
@@ -91,14 +94,49 @@ class Session:
         self.identifiant = identifiant
         self.boucle = boucle
         self.chemin_etat = chemin_etat
-        self.a_coule = False        # des fragments ont-ils déjà été envoyés ?
-        self.en_cours = False
-        self.auto = set()            # gestes toujours accordés
-        self.non = set()             # gestes toujours refusés
+        self.racine = chemin_etat.parent.resolve()
+        self.tour = threading.local()
+        self.annulation = threading.Event()
+        self.en_cours = 0
+        self.auto = set()
+        self.non = set()
 
     @property
     def repond(self) -> bool:
-        return self.en_cours
+        return self.en_cours > 0
+
+    def verifier_annulation(self):
+        if getattr(self.tour, "annulation", self.annulation).is_set():
+            raise Annulation()
+
+
+@dataclass
+class Permission:
+    session: Session
+    reponse: threading.Event = field(default_factory=threading.Event)
+    choix: Optional[str] = None
+
+
+def decrire_geste(session, nom, args, appel):
+    """Montrer la cible effective sans recopier le fichier ou le contexte privé."""
+    geste = {"toolCallId": appel, "status": "pending", "title": nom,
+             "kind": NATURES_OUTILS.get(nom, "other")}
+    if nom in ("ecrire", "executer"):
+        chemin = args.get("chemin") if nom == "ecrire" else args.get("workdir", "")
+        cible = str((session.racine / chemin).resolve())
+        geste["locations"] = [{"path": cible}]
+        if nom == "ecrire":
+            geste["title"] = f"Écrire dans {cible}"
+            geste["rawInput"] = {"chemin": cible}
+        else:
+            commande = args.get("commande")
+            geste["title"] = f"Exécuter dans {cible} · {commande}"
+            geste["rawInput"] = {"workdir": cible, "commande": commande}
+    elif nom == "deleguer":
+        geste["title"] = f"Confier la tâche « {args.get('tache', '')} »"
+    # Anciennes interfaces de Golem. Les choix ACP sont dans params.options.
+    geste["options"] = [{"id": o["optionId"], "name": o["name"]} for o in OPTIONS_GESTES]
+    return geste
 
 
 class ServeurACP:
@@ -118,16 +156,16 @@ class ServeurACP:
         self._construire = construire
         self._diagnostic = diagnostic or (lambda texte: None)
         self.sessions: dict[str, Session] = {}
-        self._annulees: set[str] = set()
+        self._etat = threading.Lock()
+        self._ferme = False
         self._verrou = threading.Lock()
         self._canal = sys.stdout
-        self._attente: dict[int, threading.Event] = {}
-        self._choix: dict[int, str] = {}
+        self._attente: dict[int, Permission] = {}
         self._compteur: int = 0
 
     # ── Le protocole, une requête à la fois ────────────────────────────
 
-    def traite(self, message: dict) -> Optional[dict]:
+    def traite(self, message: dict, *, annulation=None) -> Optional[dict]:
         """Une entrée du client : la réponse, ou None pour une notification."""
         methode = message.get("method")
         identifiant = message.get("id")
@@ -143,7 +181,7 @@ class ServeurACP:
             elif methode == "session/new":
                 resultat = self._nouvelle_session(parametres)
             elif methode == "session/prompt":
-                resultat = self._prompt(parametres)
+                resultat = self._prompt(parametres, annulation)
             elif methode == "session/cancel":
                 self._annuler(parametres)
                 return None
@@ -172,12 +210,18 @@ class ServeurACP:
         dossier = Path(parametres.get("cwd") or ".").expanduser()
         session = Session(f"session-{len(self.sessions) + 1}",
                           self._construire(dossier), dossier / "etat.json")
+        # Brancher une seule fois, même si plusieurs demandes se chevauchent.
+        session.boucle.brancher(
+            journal=self._ecoute_journal(session),
+            sur_delta=self._ecoute_fragment(session),
+            sur_permission=self._ecoute_permission(session),
+        )
         self.sessions[session.identifiant] = session
         self._diagnostic(f"[client] session ouverte : {session.identifiant} "
                         f"({dossier})")
         return {"sessionId": session.identifiant}
 
-    def _prompt(self, parametres: dict) -> dict:
+    def _prompt(self, parametres: dict, annulation=None) -> dict:
         identifiant = parametres.get("sessionId")
         session = self.sessions.get(identifiant or "")
         if session is None:
@@ -185,22 +229,18 @@ class ServeurACP:
         texte = texte_du_prompt(parametres)
         if not texte:
             return {"stopReason": "end_turn"}
-        pass  # identifiant)
-        session.a_coule = False
-        session.en_cours = True
-        session.boucle.brancher(
-            journal=self._ecoute_journal(session),
-            sur_delta=self._ecoute_fragment(session),
-                sur_permission=self._ecoute_permission(session),
-        )
+        with self._etat:
+            session.tour.annulation = annulation or session.annulation
+            session.tour.a_coule = False
+            session.en_cours += 1
         try:
+            session.verifier_annulation()
             rapport = session.boucle.tourner(texte)
-        except Annulation:
-            return {"stopReason": "cancelled"}
         finally:
-            session.en_cours = False
+            with self._etat:
+                session.en_cours -= 1
         self._persister(session)
-        if rapport.termine and not session.a_coule and rapport.reponse:
+        if rapport.termine and not session.tour.a_coule and rapport.reponse:
             self.notifier(identifiant, {
                 "sessionUpdate": "agent_message_chunk",
                 "content": {"type": "text", "text": rapport.reponse},
@@ -213,9 +253,15 @@ class ServeurACP:
                 "reparations": rapport.tikkuns}
 
     def _annuler(self, parametres: dict) -> None:
-        identifiant = parametres.get("sessionId")
-        if identifiant in self.sessions:
-            self._annulees.add(identifiant)
+        session = self.sessions.get(parametres.get("sessionId"))
+        if session is None:
+            return
+        with self._etat:
+            session.annulation.set()
+            session.annulation = threading.Event()
+            for attente in self._attente.values():
+                if attente.session is session:
+                    attente.reponse.set()
 
     def _persister(self, session: Session) -> None:
         """L'état de la session vit dans son dossier, comme en ligne de commande."""
@@ -231,16 +277,14 @@ class ServeurACP:
         from ui import analyser_journal
 
         def ecouter(ligne: str) -> None:
-            if session.identifiant in self._annulees:
-                raise Annulation()
+            session.verifier_annulation()
             carte = analyser_journal(ligne)
             if carte is None:
                 return
             if carte["type"] == "outil":
                 self.notifier(session.identifiant, {
                     "sessionUpdate": "tool_call",
-                    "toolCallId": f"{session.identifiant}:{carte['tour']}:"
-                                  f"{carte['vase']}",
+                    "toolCallId": session.tour.appel,
                     "kind": NATURES_OUTILS.get(
                         carte.get("nom") or carte["vase"], "other"),
                     "status": "completed",
@@ -255,7 +299,7 @@ class ServeurACP:
     def _ecoute_fragment(self, session: Session):
         def ecouter(texte: str) -> None:
             if texte:
-                session.a_coule = True
+                session.tour.a_coule = True
                 self.notifier(session.identifiant, {"sessionUpdate":
                                                     "agent_message_chunk",
                                                     "content": {"type": "text",
@@ -264,80 +308,109 @@ class ServeurACP:
 
     # ── L'accord du client avant un geste ────────
 
-    def _ecoute_permission(self, session):
-        """`session/request_permission` : le client
-        approuve le geste.
-
-        Un geste qui touche (écrire, exécuter,
-        déléguer) attend la réponse du client ; un
-        geste qui lit passe seul. Sans réponse au-
-        delà de `DELAIS_PERMISSION`, le golem passe
-        quand même : sa constitution a déjà dit oui.
-        """
+    def _ecoute_permission(self, session: Session):
+        """Une question reste attachée au geste jusqu'au choix ou à l'annulation."""
 
         def demander(nom, args):
-            nature = NATURES_OUTILS.get(nom, "other")
-            if nature == "read":
-                return "allow"
-            if nom in session.auto:
-                return "allow"
-            if nom in session.non:
+            with self._etat:
+                session.verifier_annulation()
+                self._compteur += 1
+                identifiant = self._compteur
+                appel = f"{session.identifiant}:{identifiant}"
+                session.tour.appel = appel
+                if NATURES_OUTILS.get(nom) == "read":
+                    return "allow"
+                if self._ferme:
+                    raise Annulation()
+                if nom in session.non:
+                    return "refuse"
+                if nom in session.auto:
+                    return "allow"
+
+            initial = deepcopy(args)
+            try:
+                geste = decrire_geste(session, nom, initial, appel)
+            except (OSError, ValueError, TypeError, RuntimeError):
                 return "refuse"
-            identifiant = self._nouvel_identifiant()
-            attente = threading.Event()
-            self._attente[identifiant] = attente
-            geste = {"toolCallId":
-                      f"{session.identifiant}:{nom}",
-                     "title": nom,
-                     "kind": nature,
-                     "options": OPTIONS_GESTES}
-            self._ecrire({
-                "jsonrpc": "2.0",
-                "id": identifiant,
-                "method":
-                    "session/request_permission",
-                "params":
-                    {"sessionId":
-                     session.identifiant,
-                     "toolCall": geste},
-            })
-            fini = attente.wait(DELAIS_PERMISSION)
-            choix = self._choix.pop(identifiant, "")
-            if not fini:
-                self._diagnostic(
-                    f"[client] silence au-delà de "
-                    f"{DELAIS_PERMISSION} s : "
-                    f"{nom} passe")
-                return "allow"
-            if choix.startswith("reject"):
+            attente = Permission(session)
+            with self._etat:
+                session.verifier_annulation()
+                if self._ferme:
+                    raise Annulation()
+                self._attente[identifiant] = attente
+            try:
+                self._ecrire({"jsonrpc": "2.0", "id": identifiant,
+                              "method": "session/request_permission",
+                              "params": {"sessionId": session.identifiant,
+                                         "toolCall": geste, "options": OPTIONS_GESTES}})
+                if not attente.reponse.wait(DELAIS_PERMISSION):
+                    self._diagnostic(f"[client] confirmation {identifiant} toujours "
+                                     f"en attente après {DELAIS_PERMISSION} s")
+                    attente.reponse.wait()
+            finally:
+                with self._etat:
+                    self._attente.pop(identifiant, None)
+
+            session.verifier_annulation()
+            choix = attente.choix
+            if choix is None:
+                raise Annulation()
+            if choix in ("reject-once", "reject-always"):
+                if choix == "reject-always":
+                    with self._etat:
+                        session.non.add(nom)
+                        session.auto.discard(nom)
                 return "refuse"
-            if choix == "allow-always":
-                session.auto.add(nom)
-            elif choix == "reject-always":
-                session.non.add(nom)
-            return "allow"
+
+            # Un accord tardif ne peut valoir pour une autre opération.
+            try:
+                meme_cible = (args == initial and
+                              decrire_geste(session, nom, args, appel) == geste)
+            except (OSError, ValueError, TypeError, RuntimeError):
+                meme_cible = False
+            with self._etat:
+                session.verifier_annulation()
+                agent = session.boucle.harnais.golem
+                if (choix not in ("allow-once", "allow-always") or not meme_cible
+                        or nom in session.non or not agent.peut(nom)
+                        or agent.statut != StatutGolem.VIVANT):
+                    return "refuse"
+                if choix == "allow-always":
+                    session.auto.add(nom)
+                return "allow"
 
         return demander
 
-    def _nouvel_identifiant(self) -> int:
-        """Un entier qui ne se répète jamais."""
-        self._compteur += 1
-        return self._compteur
-
     def _resoudre(self, message):
-        """La réponse du client réveille la boucle.
-        """
+        """Seule la première réponse reconnue d'une demande ouverte fait foi."""
         identifiant = message.get("id")
-        attente = self._attente.get(identifiant)
-        resultat = message.get("result") or {}
-        issue = resultat.get("outcome") or {}
-        if issue.get("outcome") == "cancelled":
-            self._choix[identifiant] = "reject-once"
-        else:
+        if (type(identifiant) is not int or message.get("jsonrpc") != "2.0"
+                or "method" in message or "params" in message):
+            return
+        resultat = message.get("result")
+        issue = resultat.get("outcome") if isinstance(resultat, dict) else None
+        statut = issue.get("outcome") if isinstance(issue, dict) else None
+        if "error" in message or statut == "cancelled":
+            choix = None  # Interruption du tour, sans autorisation mémorisée.
+        elif statut == "selected":
             choix = issue.get("optionId")
-            self._choix[identifiant] = choix if choix else "allow-once"
-        if attente is not None:
-            attente.set()
+            if choix not in [o["optionId"] for o in OPTIONS_GESTES]:
+                return
+        else:
+            return
+
+        with self._etat:
+            attente = self._attente.get(identifiant)
+            if attente is not None and not attente.reponse.is_set():
+                attente.choix = choix
+                attente.reponse.set()
+
+    def _fermer(self):
+        """À la perte du canal, aucun geste ne doit attendre un client disparu."""
+        with self._etat:
+            self._ferme = True
+            for attente in self._attente.values():
+                attente.reponse.set()
 
     # ── Le canal ──────────────────────────────────────────────────────
 
@@ -352,12 +425,11 @@ class ServeurACP:
             self._canal.write(json.dumps(message, ensure_ascii=False) + "\n")
             self._canal.flush()
 
-
     def ecouter(self, entree=None, sortie=None) -> int:
         """Boucle d'entrée/sortie : lire, traiter, écrire. Un Ctrl-D suffit.
 
         Une demande de course part dans un fil : pendant qu'elle tourne, le
-        client peut envoyer `session/cancel`, ce qui l'arrête au tour prochain.
+        client peut envoyer `session/cancel`, y compris pendant une confirmation.
         """
         entree = entree if entree is not None else sys.stdin
         sortie = sortie if sortie is not None else sys.stdout
@@ -365,39 +437,38 @@ class ServeurACP:
 
         self._canal = sortie
 
-        def ecrire(message: dict) -> None:
-            self._ecrire(message)
-
-
-
-        def lancer(message: dict):
-            reponse = self.traite(message)
+        def lancer(message, annulation=None):
+            reponse = self.traite(message, annulation=annulation)
             if reponse is not None:
-                ecrire(reponse)
-
-        for ligne in entree:
-            texte = ligne.strip()
-            if not texte:
-                continue
-            try:
-                message = json.loads(texte)
-            except json.JSONDecodeError:
-                ecrire({"jsonrpc": "2.0", "id": None,
-                        "error": {"code": JSON_ILISIBLE,
-                                  "message": "ligne illisible : ce n'est pas du JSON"}})
-                continue
-            if isinstance(message, dict) and message.get("method") == "session/prompt":
-                fil = threading.Thread(target=lancer, args=(message,), daemon=True)
-                fils.append(fil)
-                fil.start()
-                continue
-            lancer(message)
+                self._ecrire(reponse)
 
         try:
+            for ligne in entree:
+                if not ligne.strip():
+                    continue
+                try:
+                    message = json.loads(ligne)
+                except json.JSONDecodeError:
+                    message = None
+                if not isinstance(message, dict):
+                    self._ecrire(self._erreur(JSON_ILISIBLE, "ligne illisible", None))
+                    continue
+                if message.get("method") == "session/prompt":
+                    # Capturer l'annulation avant de lancer le fil. Le client
+                    # peut annuler dès la ligne suivante, avant son démarrage.
+                    params = message.get("params")
+                    ident = params.get("sessionId") if isinstance(params, dict) else None
+                    session = self.sessions.get(ident) if isinstance(ident, str) else None
+                    signal = session.annulation if session else None
+                    fil = threading.Thread(target=lancer, args=(message, signal), daemon=True)
+                    fils.append(fil)
+                    fil.start()
+                else:
+                    lancer(message)
+        finally:
+            self._fermer()
             for fil in fils:
                 fil.join(timeout=60)
-        except Exception:
-            pass      # le client peut partir sans dire adieu
         self._diagnostic("[client] le client a fermé le canal : fin.")
         return 0
 

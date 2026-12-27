@@ -26,7 +26,10 @@ import io
 import json
 import sys
 import time
-from concurrent.futures import (ThreadPoolExecutor)
+import threading
+from contextlib import contextmanager
+from unittest.mock import patch
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,7 +57,6 @@ def monter(dossier: Path, reponses=None):
         permissions=["lire", "ecrire", "chercher",
                    "executer", "deleguer"])
     golem.installer(dossier)
-    harnais = HarnaisKabbalistique(installation := inscription, source="la Torah")
     harnais = HarnaisKabbalistique(inscription)
     return runtime.BoucleAgent(
         harnais, modele,
@@ -84,15 +86,6 @@ class _Canal:
 def construire_serveur(reponses):
     """Un serveur dont chaque session monte une boucle avec `reponses`."""
     return acp.ServeurACP(lambda cible: monter(cible, list(reponses)))
-
-
-def rendre_notifier(annonces):
-    """Un notifier qui garde les mises à jour, pour les tests."""
-
-    def notifier(identifiant, mise_a_jour):
-        annonces.append(mise_a_jour)
-
-    return notifier
 
 
 class TestACP(unittest.TestCase):
@@ -156,10 +149,7 @@ class TestACP(unittest.TestCase):
         identifiant = self.ouvre()
         self.assertIn(identifiant, self.serveur.sessions)
         self.assertTrue((self.dossier / "constitution.json").exists())
-        self.assertEqual(self.dossier,
-                         self.serveur.sessions[identifiant].boucle.outils.racine
-                         if hasattr(self.serveur.sessions[identifiant], "racine")
-                         else self.dossier)
+        self.assertEqual(self.dossier.resolve(), self.serveur.sessions[identifiant].racine)
 
     def teste_prompt_sans_session_dit_le_fait(self):
         rendu = self.prompt("inconnue")
@@ -174,29 +164,72 @@ class TestACP(unittest.TestCase):
         self.assertEqual("end_turn", rendu["stopReason"])
         self.assertIn("voici le résultat", "".join(self.fragments()))
 
-    def teste_un_outil_est_anonce_au_client(self):
-        """Un outilEmployé en course est annoncé au client, nature comprise."""
-        reponses = [
-            'OUTIL: ecrire {"chemin": "a.txt", "contenu": "douze"}',
-            "FIN: fait.",
-        ]
-        ancien = acp.DELAIS_PERMISSION
-        acp.DELAIS_PERMISSION = 0.3
-        try:
-            annonces: list[dict] = []
-            self.serveur = construire_serveur(reponses)
-            annonces = []
-            self.serveur.notifier = rendre_notifier(annonces)
-            identifiant = self.ouvre()
-            self.prompt(identifiant)
-        finally:
-            acp.DELAIS_PERMISSION = ancien
-        appels = [u for u in annonces if u["sessionUpdate"] == "tool_call"]
-        self.assertEqual(1, len(liste := appels))
-        appel = appels[0]
+    @contextmanager
+    def _cas(self, nom):
+        # Chaque variante a sa propre cible, même si la précédente échoue.
+        with self.subTest(cas=nom), patch.object(self, "dossier", self.dossier / nom):
+            self.envois = []
+            yield
+
+    def _ouvrir_ecriture(self, suite=()):
+        self.serveur = construire_serveur([
+            'OUTIL: ecrire {"chemin": "geste.txt", "contenu": "bonjour"}',
+            "FIN: terminé.",
+            *suite,
+        ])
+        self.serveur._canal = _Canal(self.envois)
+        return self.ouvre()
+
+    def _choisir(self, demande, option):
+        self.serveur.traite({
+            "jsonrpc": "2.0", "id": demande["id"],
+            "result": {"outcome": {"outcome": "selected", "optionId": option}},
+        })
+
+    @contextmanager
+    def _en_attente(self, session, texte="fais le travail"):
+        debut = len(self.envois)
+        with ThreadPoolExecutor(1) as pool:
+            futur = pool.submit(self.prompt, session, texte)
+            try:
+                for _ in range(500):
+                    for brut in self.envois[debut:]:
+                        question = json.loads(brut)
+                        if (question.get("method") == "session/request_permission"
+                                and question["params"]["sessionId"] == session):
+                            yield question, futur
+                            return
+                    if futur.done():
+                        self.fail(f"fin sans question : {futur.result()}")
+                    time.sleep(0.005)
+                self.fail("aucune demande reçue")
+            finally:
+                if not futur.done():
+                    self.traite("session/cancel", {"sessionId": session})
+
+    def teste_un_outil_est_annonce_une_fois_avec_sa_cible(self):
+        session = self._ouvrir_ecriture()
+        with self._en_attente(session) as (demande, futur):
+            params = demande["params"]
+            geste = params["toolCall"]
+            self.assertEqual("edit", geste["kind"])
+            self.assertIn("geste.txt", geste["title"])
+            self.assertNotIn("bonjour", dit(geste))
+            self.assertEqual([{"path": str((self.dossier / "geste.txt").resolve())}],
+                             geste["locations"])
+            self.assertEqual("pending", geste["status"])
+            self.assertEqual(
+                {"allow-once": "allow_once", "allow-always": "allow_always",
+                 "reject-once": "reject_once", "reject-always": "reject_always"},
+                {o["optionId"]: o["kind"] for o in params["options"]})
+            self._choisir(demande, "allow-once")
+            self.assertEqual("end_turn", futur.result(3)["stopReason"])
+        mises = [json.loads(b)["params"].get("update", {}) for b in self.envois]
+        appel, = [u for u in mises if u.get("sessionUpdate") == "tool_call"]
+        self.assertEqual(geste["toolCallId"], appel["toolCallId"])
         self.assertEqual("edit", appel["kind"])
         self.assertEqual("completed", appel["status"])
-        self.assertIn("a.txt", appel["rawOutput"])
+        self.assertIn("geste.txt", appel["rawOutput"])
 
     def teste_deux_courses_n_ajoutent_pas_de_fragments_en_trop(self):
         self.serveur = acp.ServeurACP(
@@ -210,11 +243,16 @@ class TestACP(unittest.TestCase):
         self.assertEqual(premier, second,
                          "brancher deux fois doublerait les fragments")
 
-    def teste_annuler_arrete_la_course(self):
-        identifiant = self.ouvre()
-        self.serveur._annulees.add(identifiant)
-        rendu = self.prompt(identifiant, "vas-y")
-        self.assertEqual("cancelled", rendu["stopReason"])
+    def teste_annuler_libere_le_geste_et_la_session(self):
+        session = self._ouvrir_ecriture()
+        with self._en_attente(session) as (demande, futur):
+            self.traite("session/cancel", {"sessionId": session})
+            self.assertEqual("cancelled", futur.result(3)["stopReason"])
+            self._choisir(demande, "allow-always")
+        self.assertFalse((self.dossier / "geste.txt").exists())
+        self.assertFalse(self.serveur.sessions[session].auto)
+        self.assertFalse(self.serveur._attente)
+        self.assertEqual("end_turn", self.prompt(session, "suite")["stopReason"])
 
     def teste_l_etat_vit_dans_le_dossier_de_session(self):
         identifiant = self.ouvre()
@@ -276,146 +314,209 @@ class TestACP(unittest.TestCase):
 
     # ── L'accord du client avant un geste
 
-    def _attendre_la_demande(self):
-        """Attend la demande d'accord"""
-        for _ in range(500):
-            for brut in list(self.envois):
-                rendu = json.loads(brut)
-                nom = rendu.get("method")
-                if nom == "session/request_permission":
-                    return rendu
-            time.sleep(0.01)
-        self.fail("aucune demande reçue")
-
     def teste_le_client_approuve_avant_le_geste(self):
-        """11/12 : un geste qui touche attend l'accord."""
-        reponses = [
-            'OUTIL: ecrire {"chemin": '
-            '"geste.txt", "contenu": "bonjour"}',
-            "FIN: fait.",
-        ]
-        self.serveur = construire_serveur(reponses)
-        self.serveur._canal = _Canal(self.envois)
-        idSession = self.ouvre()
-        executor = ThreadPoolExecutor(1)
-        try:
-            futur = executor.submit(
-                self.prompt, idSession)
-            demande = self._attendre_la_demande()
-            geste = demande["params"]["toolCall"]
-            self.assertEqual("ecrire", geste["title"])
-            self.assertEqual("edit", geste["kind"])
-            voies = [o["id"] for o in geste["options"]]
-            self.assertIn("allow-once", voies)
-            self.assertIn("reject-always", voies)
-            self.serveur.traite({
-                "jsonrpc": "2.0",
-                "id": demande["id"],
-                "result": {"outcome": {
-                    "outcome": "selected",
-                    "optionId": "allow-once"}}})
-            resultat = futur.result(timeout=5)
-        finally:
-            executor.shutdown(wait=False)
-        self.assertEqual("end_turn",
-                         resultat["stopReason"])
-        ecrit = (self.dossier / "geste.txt")
-        self.assertEqual(ecrit.read_text(
-            encoding="utf-8"), "bonjour")
+        session = self._ouvrir_ecriture()
+        cible = self.dossier / "geste.txt"
+        with self._en_attente(session) as (demande, futur):
+            self.assertFalse(cible.exists())
+            anciens = [o["id"] for o in demande["params"]["toolCall"]["options"]]
+            self.assertEqual(anciens, [o["optionId"] for o in demande["params"]["options"]])
+            self._choisir(demande, "allow-once")
+            self.assertEqual("end_turn", futur.result(3)["stopReason"])
+        self.assertEqual("bonjour", cible.read_text())
 
     def teste_le_refus_du_client_empêche_le_geste(self):
-        """11/12 : refuser l'empêche, sans casser la course."""
-        reponses = [
-            'OUTIL: ecrire {"chemin": '
-            '"refus.txt", "contenu": "x"}',
-            "FIN: fait.",
-        ]
-        self.serveur = construire_serveur(reponses)
+        session = self._ouvrir_ecriture()
+        with self._en_attente(session) as (demande, futur):
+            self._choisir(demande, "reject-once")
+            self.assertEqual("end_turn", futur.result(3)["stopReason"])
+        self.assertFalse((self.dossier / "geste.txt").exists())
+
+    def teste_le_silence_garde_le_choix_ouvert(self):
+        for option in ("reject-once", "allow-once"):
+            with self._cas(option), patch.object(acp, "DELAIS_PERMISSION", 0.02):
+                session = self._ouvrir_ecriture()
+                cible = self.dossier / "geste.txt"
+                delai = threading.Event()
+                self.serveur._diagnostic = lambda texte: delai.set()
+                with self._en_attente(session) as (demande, futur):
+                    self.assertTrue(delai.wait(3))
+                    self.assertFalse(futur.done())
+                    self.assertFalse(cible.exists())
+                    self._choisir(demande, option)
+                    futur.result(3)
+                    self._choisir(demande, "allow-always")
+                self.assertEqual(option == "allow-once", cible.exists())
+                self.assertFalse(self.serveur._attente)
+                self.assertFalse(self.serveur.sessions[session].auto)
+
+    def teste_aucun_accord_implicite_ou_hors_question(self):
+        session = self._ouvrir_ecriture()
+        with self._en_attente(session) as (demande, futur):
+            identifiant = demande["id"]
+            accord = {"outcome": {"outcome": "selected", "optionId": "allow-once"}}
+            for mauvais in (True, float(identifiant), str(identifiant), identifiant+1, []):
+                self.serveur.traite({"jsonrpc": "2.0", "id": mauvais, "result": accord})
+            for invalide in (None, {}, [], {"outcome": True},
+                             {"outcome": {"optionId": "allow-once"}},
+                             {"outcome": {"outcome": "selected"}},
+                             {"outcome": {"outcome": "selected", "optionId": "oui"}},
+                             {"outcome": {"outcome": "selected", "optionId": []}}):
+                self.serveur.traite({"jsonrpc": "2.0", "id": identifiant, "result": invalide})
+            self.assertFalse(futur.done())
+            self._choisir(demande, "reject-once")
+            self._choisir(demande, "allow-always")
+            futur.result(3)
+        self.assertFalse((self.dossier / "geste.txt").exists())
+        self.assertFalse(self.serveur._attente)
+        self.assertFalse(self.serveur.sessions[session].auto)
+
+    def teste_reponse_annulee_ou_erreur_ne_donne_pas_un_accord(self):
+        for reponse in ({"result": {"outcome": {"outcome": "cancelled"}}},
+                        {"error": {"code": -32601, "message": "indisponible"}}):
+            with self._cas(next(iter(reponse))):
+                session = self._ouvrir_ecriture()
+                with self._en_attente(session) as (demande, futur):
+                    self.serveur.traite({"jsonrpc": "2.0", "id": demande["id"], **reponse})
+                    self.assertEqual("cancelled", futur.result(3)["stopReason"])
+                self.assertFalse((self.dossier / "geste.txt").exists())
+                self.assertFalse(self.serveur._attente)
+
+    def teste_deux_gestes_successifs_ont_chacun_un_seul_choix(self):
+        session = self._ouvrir_ecriture([
+            'OUTIL: ecrire {"chemin": "autre.txt", "contenu": "suite"}', "FIN: fini."])
+        with self._en_attente(session) as (premier, f):
+            self._choisir(premier, "allow-once")
+            f.result(3)
+        with self._en_attente(session) as (second, f):
+            self.assertNotEqual(premier["id"], second["id"])
+            self.assertNotEqual(premier["params"]["toolCall"]["toolCallId"],
+                                second["params"]["toolCall"]["toolCallId"])
+            self.assertIn("autre.txt", second["params"]["toolCall"]["title"])
+            self._choisir(premier, "allow-once")
+            self._choisir(second, "reject-once")
+            f.result(3)
+        self.assertEqual(2, sum("session/request_permission" in s for s in self.envois))
+        self.assertTrue((self.dossier / "geste.txt").exists())
+        self.assertFalse((self.dossier / "autre.txt").exists())
+
+    def teste_deux_sessions_reponses_inverses(self):
+        a = self._ouvrir_ecriture()
+        autre = self.dossier / "autre"
+        b = self.traite("session/new", {"cwd": str(autre)})["result"]["sessionId"]
+        with self._en_attente(a) as (qa, fa), self._en_attente(b) as (qb, fb):
+            self.assertNotEqual(qa["id"], qb["id"])
+            self._choisir(qb, "allow-once")
+            fb.result(3)
+            self.assertFalse(fa.done())
+            self._choisir(qa, "reject-once")
+            fa.result(3)
+        self.assertFalse((self.dossier / "geste.txt").exists())
+        self.assertTrue((autre / "geste.txt").is_file())
+
+    def teste_un_accord_permanent_ne_resout_pas_une_autre_question_ouverte(self):
+        self.serveur = construire_serveur([
+            'OUTIL: ecrire {"chemin": "a.txt", "contenu": "un"}',
+            'OUTIL: ecrire {"chemin": "b.txt", "contenu": "deux"}',
+            "FIN: terminé.", "FIN: terminé.",
+        ])
         self.serveur._canal = _Canal(self.envois)
-        idSession = self.ouvre()
-        executor = ThreadPoolExecutor(1)
-        try:
-            futur = executor.submit(
-                self.prompt, idSession)
-            demande = self._attendre_la_demande()
-            self.serveur.traite({"jsonrpc": "2.0",
-                "jsonrpc": "2.0",
-                "id": demande["id"],
-                "result": {"outcome": {
-                    "outcome": "selected",
-                    "optionId": "reject-once"}}})
-            resultat = futur.result(timeout=5)
-        finally:
-            executor.shutdown(wait=False)
-        self.assertEqual("end_turn",
-                         resultat["stopReason"])
-        self.assertFalse((
-            self.dossier / "refus.txt").exists())
+        session = self.ouvre()
+        with self._en_attente(session, "A") as (qa, fa), self._en_attente(session, "B") as (qb, fb):
+            self._choisir(qb, "allow-always")
+            fb.result(3)
+            self.assertFalse(fa.done())
+            self._choisir(qa, "reject-once")
+            fa.result(3)
+        self.assertFalse((self.dossier / "a.txt").exists())
+        self.assertEqual("deux", (self.dossier / "b.txt").read_text())
 
-    def teste_le_silence_n_arrete_pas_le_golem(self):
-        """11/12 : sans réponse au-delà du délai, passe."""
-        ancien = acp.DELAIS_PERMISSION
-        acp.DELAIS_PERMISSION = 0.05
-        try:
-            reponses = [
-                'OUTIL: ecrire {"chemin": '
-                '"silence.txt", "contenu": "y"}',
-                "FIN: fait.",
-            ]
-            self.serveur = construire_serveur(reponses)
-            self.serveur._canal = _Canal(self.envois)
-            idSession = self.ouvre()
-            rendu = self.prompt(idSession)
-            self.assertEqual("end_turn",
-                         rendu["stopReason"])
-            ecrit = self.dossier / "silence.txt"
-            self.assertTrue(ecrit.exists())
-        finally:
-            acp.DELAIS_PERMISSION = ancien
+    def teste_geste_revalide_avant_effet_et_memorisation(self):
+        for cause in ("droit", "arrêt", "cible"):
+            with self._cas(cause):
+                session = self._ouvrir_ecriture()
+                etat = self.serveur.sessions[session]
+                with self._en_attente(session) as (demande, futur):
+                    if cause == "droit":
+                        etat.boucle.harnais.golem.inscription.permissions.remove("ecrire")
+                    elif cause == "arrêt":
+                        etat.boucle.harnais.golem.desactiver()
+                    else:
+                        (self.dossier / "geste.txt").symlink_to("destination.txt")
+                    self._choisir(demande, "allow-always")
+                    futur.result(3)
+                self.assertFalse((self.dossier / "geste.txt").exists())
+                self.assertFalse((self.dossier / "destination.txt").exists())
+                self.assertFalse(etat.auto)
 
-    def teste_toujours_autoriser_epargne_les_demandes(self):
-        """11/12 : « toujours autoriser » rend la course muette."""
-        reponses = [
-            'OUTIL: ecrire {"chemin": '
-            '"a.txt", "contenu": "un"}',
-            "FIN: fait.",
-            'OUTIL: ecrire {"chemin": '
-            '"b.txt", "contenu": "deux"}',
-            "FIN: fait.",
-        ]
-        ancien = acp.DELAIS_PERMISSION
-        acp.DELAIS_PERMISSION = 0.5
-        try:
-            self.serveur = construire_serveur(reponses)
-            self.serveur._canal = _Canal(self.envois)
-            idSession = self.ouvre()
-            executor = ThreadPoolExecutor(1)
-            try:
-                futur = executor.submit(
-                    self.prompt, idSession)
-                demande = self._attendre_la_demande()
-                self.serveur.traite({
-                    "jsonrpc": "2.0",
-                    "id": demande["id"],
-                    "result": {"outcome": {
-                        "outcome": "selected",
-                        "optionId": "allow-always"}}})
-                futur.result(timeout=5)
-                # Seconde course : muette.
-                temps_avant = len(self.envois)
-                rendu = self.prompt(idSession)
-                self.assertEqual("end_turn",
-                             rendu["stopReason"])
-                ecrit = self.dossier / "b.txt"
-                self.assertTrue(ecrit.exists())
-                demandes = [
-                    b for b in self.envois[temps_avant:]
-                    if "session/request_permission" in b]
-                self.assertEqual([], demandes)
-            finally:
-                executor.shutdown(wait=False)
-        finally:
-            acp.DELAIS_PERMISSION = ancien
+    def teste_fermer_le_canal_interrompt_une_attente(self):
+        session = self._ouvrir_ecriture()
+        question = threading.Event()
+        sortie = _Canal(self.envois)
+        sortie.flush = question.set
+
+        def entrees():
+            yield dit({"jsonrpc": "2.0", "id": 8, "method": "session/prompt",
+                       "params": {"sessionId": session,
+                                  "prompt": [{"type": "text", "text": "écris"}]}})
+            self.assertTrue(question.wait(3))
+            self.assertIn("session/request_permission", self.envois[0])
+            # Fin de l'entrée sans décision.
+
+        self.assertEqual(0, self.serveur.ecouter(entrees(), sortie))
+        self.assertEqual("cancelled", json.loads(self.envois[-1])["result"]["stopReason"])
+        self.assertFalse((self.dossier / "geste.txt").exists())
+        self.assertFalse(self.serveur._attente)
+
+    def teste_lecture_pendant_une_attente(self):
+        (self.dossier / "repere.txt").write_text("ARDOISE")
+        self.serveur = construire_serveur([
+            'OUTIL: ecrire {"chemin": "geste.txt", "contenu": "bonjour"}',
+            'OUTIL: lire {"chemin": "repere.txt"}', "FIN: ARDOISE", "FIN: terminé.",
+        ])
+        self.serveur._canal = _Canal(self.envois)
+        session = self.ouvre()
+        with self._en_attente(session, "écris") as (demande, premier):
+            self.assertEqual("end_turn", self.prompt(session, "lis")["stopReason"])
+            self.assertFalse(premier.done())
+            self.assertFalse((self.dossier / "geste.txt").exists())
+            self.assertEqual(["ARDOISE"], self.fragments())
+            self._choisir(demande, "allow-once")
+            premier.result(3)
+        self.assertEqual("bonjour", (self.dossier / "geste.txt").read_text())
+        avis = [json.loads(b)["params"].get("update", {}) for b in self.envois]
+        outils = [u for u in avis if u.get("sessionUpdate") == "tool_call"]
+        self.assertEqual(["read", "edit"], [o["kind"] for o in outils])
+        self.assertEqual("ARDOISE", outils[0]["rawOutput"])
+        self.assertEqual(demande["params"]["toolCall"]["toolCallId"], outils[1]["toolCallId"])
+
+    def teste_rappel_du_choix_limite_a_la_session_et_a_l_outil(self):
+        for option in ("reject-always", "allow-always"):
+            with self._cas(option):
+                session = self._ouvrir_ecriture([
+                    'OUTIL: ecrire {"chemin": "autre.txt", "contenu": "suite"}',
+                    "FIN: fin.", 'OUTIL: executer {"commande": "pwd"}', "FIN: fin.",
+                ])
+                with self._en_attente(session) as (demande, futur):
+                    self._choisir(demande, option)
+                    futur.result(3)
+                with ThreadPoolExecutor(1) as pool:
+                    try:
+                        suite = pool.submit(self.prompt, session, "écris encore")
+                        self.assertEqual("end_turn", suite.result(3)["stopReason"])
+                    finally:
+                        self.traite("session/cancel", {"sessionId": session})
+                for nom in ("geste.txt", "autre.txt"):
+                    self.assertEqual(option == "allow-always", (self.dossier / nom).exists())
+                self.assertEqual(1, sum("session/request_permission" in s for s in self.envois))
+                with self._en_attente(session, "commande") as (commande, futur):
+                    self.assertIn("pwd", commande["params"]["toolCall"]["title"])
+                    self._choisir(commande, "reject-once")
+                    futur.result(3)
+                autre = self.ouvre()
+                with self._en_attente(autre) as (nouvelle, futur):
+                    self._choisir(nouvelle, "reject-once")
+                    futur.result(3)
 
 
 if __name__ == "__main__":
