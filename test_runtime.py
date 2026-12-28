@@ -990,6 +990,7 @@ class TestStreamingHTTP(unittest.TestCase):
             yield 'data: {"response": {"candidates": [{"content": {"parts": [{"thought": true, "text": "secret"}]}}]}}\n'
             yield 'data: {"response": {"candidates": [{"content": {"parts": [{"text": "FIN: Salut "}]}}]}}\n'
             yield 'data: {"response": {"candidates": [{"content": {"parts": [{"text": "monde"}]}}]}}\n'
+            yield 'data: {"response":{"candidates":[{"finishReason":"STOP"}]}}\n'
 
         deltas = []
         modele = ModeleAPI(
@@ -1004,6 +1005,69 @@ class TestStreamingHTTP(unittest.TestCase):
         self.assertEqual(reponse, "FIN: Salut monde")
         self.assertEqual(deltas, ["FIN: Salut ", "monde"])
         self.assertTrue(appels[0].endswith(":streamGenerateContent?alt=sse"))
+
+        # Le même texte sans son dernier paquet peut être le début d'une suite.
+        modele._transport_stream = Mock(return_value=list(faux_stream("", {}, {}))[:-1])
+        with self.assertRaisesRegex(ModeleError, "fin de la réponse"):
+            modele.prier([], sur_delta=lambda _: None)
+
+    def test_flux_abonnement_une_instruction_lisible_peut_etre_inachevee(self):
+        debut = "data: " + json.dumps({"response": {"candidates": [{"content": {
+            "parts": [{"text": 'OUTIL: lire {"chemin":"note"}'}]}}]}})
+        stop = 'data: {"response":{"candidates":[{"finishReason":"STOP"}]}}'
+        usage = 'data: {"response":{"usageMetadata":{"totalTokenCount":9}}}'
+        for fin in ([], [usage], ["data: [DONE]"], [stop, debut],
+                    ['data: {"response":{"candidates":[{"index":1,"finishReason":"STOP"}]}}'],
+                    ['data: {"response":{"candidates":[{"index":false,"finishReason":"STOP"}]}}'],
+                    ['data: {"response":{"candidates":[{"finishReason":"STOP","error":true}]}}'],
+                    ['data: {"response":{"candidates":[{"content":{"parts":[{"text":"x","thought":1}]},"finishReason":"STOP"}]}}'],
+                    ['data: {"response":{"candidates":[{"finishReason":"STOP"},{}]}}'],
+                    ['data: {"error":{"message":"privé"},"response":{"candidates":[{"finishReason":"STOP"}]}}'],
+                    [stop, 'data: {"response":{"usageMetadata":{},"candidates":"invalide"}}'],
+                    ['data: {"response":{"candidates":[{"finishReason":"MAX_TOKENS"}]}}'],
+                    ['data: {"response":{"candidates":[{"content":{"parts":[{"text":2}]},"finishReason":"STOP"}]}}']):
+            with self.subTest(fin=fin):
+                envois = Mock(return_value=[debut, *fin])
+                m = ModeleAPI(model="m", protocole="code-assist", transport_stream=envois)
+                outils, lire = Outils(), Mock(return_value="OK")
+                outils.enregistrer("lire", "lecture", lire)
+                boucle = BoucleAgent(_harnais(), m, outils, sur_delta=lambda _: None)
+                r = boucle.tourner("Lis la note")
+                self.assertTrue(r.envoi_incertain)
+                self.assertIn("fin de la réponse", r.avis or "")
+                self.assertNotIn("privé", r.avis or "")
+                self.assertFalse(r.termine or r.outil_appele or boucle._fil)
+                self.assertFalse(boucle.tourner("Lis la note").termine)
+                lire.assert_not_called()
+                envois.assert_called_once()
+
+    def test_flux_abonnement_fin_et_mesure_dans_des_paquets_distincts(self):
+        texte = {"content": {"parts": [{"text": "FIN: reçu"}]}}
+        stop = {"finishReason": "STOP"}
+        usage = {"usageMetadata": {"totalTokenCount": 17}}
+        for candidats in ([dict(texte, **stop)], [texte, stop], [texte, stop, stop]):
+            for done in (True, False):
+                with self.subTest(candidats=candidats, done=done):
+                    blocs = [{"candidates": [dict(v, index=0)]} for v in candidats]
+                    flux = ["data: " + json.dumps({"response": v}) for v in [*blocs, usage]]
+                    if done:
+                        flux.append("data: [DONE]")
+                    m = ModeleAPI(model="m", protocole="code-assist", transport_stream=Mock(return_value=flux))
+                    self.assertEqual(m.prier([], sur_delta=lambda _: None), "FIN: reçu")
+
+    def test_flux_abonnement_coupure_reseau_pendant_lecture(self):
+        from http.client import IncompleteRead
+
+        def reponse(*args):
+            yield 'data: {"response":{"candidates":[{"content":{"parts":[{"text":"FIN: oui"}]}}]}}'
+            raise IncompleteRead(b"interne")
+
+        m = ModeleAPI(model="m", protocole="code-assist", transport_stream=reponse)
+        boucle = BoucleAgent(_harnais(), m, Outils(), sur_delta=lambda _: None)
+        r = boucle.tourner("Bilan")
+        self.assertTrue(r.envoi_incertain)
+        self.assertFalse(r.termine or r.reponse or boucle._fil)
+        self.assertNotIn("interne", r.avis or "")
 
     def test_boucle_agent_propage_sur_delta_au_modele_api(self):
         def faux_stream(url, en_tetes, corps):

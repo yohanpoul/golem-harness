@@ -34,6 +34,7 @@ import atexit
 import bisect
 import inspect
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -85,6 +86,10 @@ class EnvoiIncertain(ModeleError):
 
 class _DelaiClient(EnvoiIncertain):
     """Le client persistant a dépassé le délai de cette demande."""
+
+
+class _FinNonConfirmee(EnvoiIncertain):
+    """Un texte lisible peut être le préfixe d'une autre instruction."""
 
 
 class Interruption(Exception):
@@ -290,6 +295,8 @@ class ModeleAPI:
             if not isinstance(texte, str) or not texte.strip():
                 raise ModeleError("Le fournisseur n’a pas rendu de texte.")
             return texte
+        except _FinNonConfirmee:
+            raise
         except (ModeleError, OSError, TypeError, ValueError, AttributeError, KeyError, IndexError) as exc:
             # Un défaut de lecture peut suivre une requête déjà traitée.
             raise EnvoiIncertain(str(exc)) from exc
@@ -513,38 +520,73 @@ class ModeleAPI:
         enveloppe: dict,
         sur_delta: Callable[[str], None],
     ) -> str:
-        """Lit le flux SSE `:streamGenerateContent?alt=sse` en ignorant `thought`."""
+        """Seul un arrêt confirmé du même texte permet de le rendre à la boucle."""
         assert self._transport_stream is not None
         morceaux: list[str] = []
-        for ligne in self._transport_stream(url, self._en_tetes(), enveloppe):
-            _verifier_arret()
-            s = ligne.strip()
-            if not s.startswith("data:"):
-                continue
-            charge = s[5:].strip()
-            if charge == "[DONE]":
-                break
-            if not charge:
-                continue
-            paquet = json.loads(charge)
-            reponse = paquet["response"]
-            if not reponse.get("candidates") and reponse.get("usageMetadata"):
-                continue
-            parties = _parties_abonnement(paquet)
-            for partie in parties:
-                if partie.get("thought"):
+        termine = False
+        try:
+            for ligne in self._transport_stream(url, self._en_tetes(), enveloppe):
+                _verifier_arret()
+                s = ligne.strip()
+                if not s.startswith("data:"):
                     continue
-                delta = partie.get("text") or ""
-                if delta:
+                charge = s[5:].strip()
+                if charge == "[DONE]":
+                    break
+                if not charge:
+                    continue
+                paquet = json.loads(charge)
+                deltas, arret = _fragment_abonnement(paquet)
+                if termine and deltas:
+                    raise ValueError
+                termine = termine or arret
+                for delta in deltas:
                     morceaux.append(delta)
                     try:
                         sur_delta(delta)
                     except Exception:
                         pass
-        texte = "".join(morceaux).strip()
-        if not texte:
-            raise ModeleError("le modèle n'a rendu aucun texte (réflexion seule)")
-        return texte
+            texte = "".join(morceaux).strip()
+            if not termine or not texte:
+                raise ValueError
+            return texte
+        except (ModeleError, OSError, http.client.HTTPException, TypeError, ValueError,
+                AttributeError, KeyError, IndexError):
+            raise _FinNonConfirmee("Impossible de confirmer la fin de la réponse.") from None
+
+
+def _fragment_abonnement(paquet: dict) -> tuple[list[str], bool]:
+    """Ne pas assembler deux candidats ni confondre bilan d'usage et arrêt."""
+    if not isinstance(paquet, dict) or paquet.get("error"):
+        raise ValueError
+    reponse = paquet["response"]
+    if reponse.get("error") or (reponse.get("promptFeedback") or {}).get("blockReason"):
+        raise ValueError
+    candidats = reponse.get("candidates", [])
+    if candidats == [] and isinstance(reponse.get("usageMetadata"), dict):
+        return [], False
+    if not isinstance(candidats, list) or len(candidats) != 1:
+        raise ValueError
+    candidat = candidats[0]
+    index = candidat.get("index", 0)
+    if type(index) is not int or index != 0 or candidat.get("error"):
+        raise ValueError
+    parties = _parties_abonnement(paquet)
+    if not isinstance(parties, list):
+        raise ValueError
+    textes: list[str] = []
+    for partie in parties:
+        pensee = partie.get("thought", False)
+        if not isinstance(pensee, bool):
+            raise ValueError
+        if pensee:
+            continue
+        texte = partie.get("text")
+        if not isinstance(texte, str):
+            raise ValueError
+        if texte:
+            textes.append(texte)
+    return textes, candidat.get("finishReason") == "STOP"
 
 
 def _extraire_delta_openai(choix: dict) -> str:
@@ -1971,7 +2013,7 @@ class BoucleAgent:
                     return self._refus_contexte(tour - 1, str(exc), appel_isole, signaler=bool(fil))
                 except EnvoiIncertain as exc:
                     avis = AVIS_DOUBLON
-                    if isinstance(exc, _DelaiClient):
+                    if isinstance(exc, (_DelaiClient, _FinNonConfirmee)):
                         avis = f"{exc} {avis}"
                     self._journaler(f"[tour {tour}] {avis}")
                     rapport = self._echouer(tour, avis, "gevurah")

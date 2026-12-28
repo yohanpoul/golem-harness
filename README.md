@@ -28,6 +28,8 @@ Pour une tâche unique, passe la demande entre guillemets. Pour un client compat
 
 Si la connexion se coupe, la demande a peut-être déjà eu un effet. Golem évite de la renvoyer automatiquement. Vérifie le résultat avant toute nouvelle action.
 
+Avec `google-abonnement`, quand la réponse arrive par fragments, Golem attend que le modèle signale la fin du texte. Sans cette indication, il écarte la réponse et les instructions qu’elle contient, même si les derniers mots semblent complets. Un compte de jetons reçu à la fin du flux ne suffit pas. Si un outil avait déjà agi sur une instruction précédente, son effet reste en place.
+
 Dans le chat du terminal, Golem enregistre le départ possible d’un message avant l’envoi. Si cet enregistrement échoue, le message reste sur ta machine. Si le départ reste incertain, Golem suspend la même saisie et `/retry` dans ce salon, même après `/resume`. Une autre question reste possible. Si le modèle a répondu sans appeler d’outil, tu peux lui redemander une réponse avec `/retry`.
 
 Cette protection reconnaît le texte identique. Une reformulation, un salon neuf ou une autre connexion à l’éditeur peuvent répéter une action. Avec `--serve`, la protection vaut dans la session en cours. Elle ne permet pas de savoir si le fournisseur a traité ou facturé une demande interrompue.
