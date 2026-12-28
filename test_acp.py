@@ -603,6 +603,77 @@ class TestACP(unittest.TestCase):
 
     # Les commandes de copie sont adressées au serveur, jamais au modèle.
 
+    def teste_copie_editeur_precise_le_texte_recu_sans_le_republier(self):
+        session, boucle = self._conversation(["FIN: oui"])
+        for texte, volume, retours, fin in (
+                ("Été", "5 octets", "0 saut de ligne", "sans espace final"),
+                ("Été ", "6 octets", "0 saut de ligne", "1 espace final"),
+                ("Café\n  ", "8 octets", "1 saut de ligne", "2 espaces finaux"),
+                ("Café\r\n", "7 octets", "1 saut de ligne", "fin de ligne"),
+                ("Café\n\n\t", "8 octets", "2 sauts de ligne", "tabulation finale")):
+            with self.subTest(texte=texte):
+                with self._en_attente(session, "/copie-exacte x.txt\n" + texte) as (q, f):
+                    geste = q["params"]["toolCall"]
+                    self._choisir(q, "allow-once")
+                    self.assertEqual("end_turn", f.result(3)["stopReason"])
+                for message in (geste["title"], self.fragments()[-1]):
+                    self.assertIn(volume, message)
+                    self.assertIn(retours, message)
+                    self.assertIn(fin, message)
+                    self.assertIn("reçu", message)
+                self.assertNotIn("Été", dit(self.envois))
+                self.assertNotIn("Café", dit(self.envois))
+                self.assertEqual(texte.encode(), (self.dossier / "x.txt").read_bytes())
+        self.assertFalse(boucle.modele.prieres)
+
+    def teste_copie_editeur_explique_le_bloc_ajoute_sans_le_reprendre(self):
+        session, boucle = self._conversation(["FIN: oui"])
+        self.serveur.sessions[session].auto.add("ecrire")
+        ordre = {"type": "text", "text": "/copie-exacte x.txt\nsecret local"}
+        piece = {"type": "resource", "resource": {"uri": "file:/note", "text": "contenu privé"}}
+        for blocs in ([ordre, piece], [piece, ordre], [ordre, {"type": "text", "text": "suite"}]):
+            r = self.avec_reponse("session/prompt", {"sessionId": session, "prompt": blocs})
+            self.assertEqual("refusal", r["result"]["stopReason"])
+            self.assertIn("plusieurs blocs", self.fragments()[-1])
+            self.assertIn("éditeur", self.fragments()[-1])
+        self.assertNotIn("secret local", dit(self.envois))
+        self.assertNotIn("contenu privé", dit(self.envois))
+        self.assertFalse((self.dossier / "x.txt").exists())
+        self.assertFalse(boucle.modele.prieres)
+
+    def teste_copie_editeur_correction_sans_valeur_ecarte_seulement_la_meme_cible(self):
+        for manque in ("", "\n"):
+            with self._cas(repr(manque)):
+                session, boucle = self._conversation(["FIN: oui"])
+                with self._en_attente(session, "/copie-exacte x.txt\nancien") as (q, f):
+                    with self._en_attente(session, "/copie-exacte y.txt\nvoisin") as (q2, f2):
+                        r = self.prompt(session, "/copie-exacte x.txt" + manque)
+                        self.assertEqual("refusal", r["stopReason"])
+                        self.assertIn("copie précédente", self.fragments()[-1])
+                        self._choisir(q, "allow-always")
+                        self._choisir(q2, "allow-once")
+                        self.assertEqual("cancelled", f.result(3)["stopReason"])
+                        self.assertEqual("end_turn", f2.result(3)["stopReason"])
+                self.assertFalse((self.dossier / "x.txt").exists())
+                self.assertEqual(b"voisin", (self.dossier / "y.txt").read_bytes())
+                self.assertFalse(self.serveur.sessions[session].auto)
+                self.assertFalse(boucle.modele.prieres)
+
+    def teste_copie_editeur_bloc_melange_ne_pretend_pas_avoir_annule(self):
+        session, boucle = self._conversation(["FIN: oui"])
+        with self._en_attente(session, "/copie-exacte x.txt\nA") as (q, f):
+            blocs = [{"type": "text", "text": "/annuler-copie x.txt"},
+                     {"type": "resource", "resource": {"uri": "file:/note", "text": "B"}}]
+            r = self.avec_reponse("session/prompt", {"sessionId": session, "prompt": blocs})
+            self.assertEqual("refusal", r["result"]["stopReason"])
+            self.assertIn("reste", self.fragments()[-1])
+            self.assertIn("refuse", self.fragments()[-1])
+            self.assertFalse(f.done())
+            self._choisir(q, "reject-once")
+            self.assertEqual("refusal", f.result(3)["stopReason"])
+        self.assertFalse((self.dossier / "x.txt").exists())
+        self.assertFalse(boucle.modele.prieres)
+
     def teste_copie_exacte_du_bloc_brut_apres_vote_sans_transmettre_le_texte(self):
         session, boucle = self._conversation(["FIN: oui"])
         cible = self.dossier / "dossier" / "mon texte.txt"

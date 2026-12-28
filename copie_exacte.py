@@ -12,6 +12,29 @@ ANNULER = "/annuler-copie"
 AIDE = ("Indique le fichier sur la première ligne, par exemple /copie-exacte fiche.txt, "
         "puis le texte dès la ligne suivante, dans un seul message. "
         "Pour retirer une copie en attente, envoie /annuler-copie fiche.txt.")
+PLUSIEURS_BLOCS = ("Commande refusée. L’éditeur a envoyé plusieurs blocs. "
+                   "Si une copie reste en attente, refuse-la dans l’éditeur pour l’annuler. "
+                   "Envoie la commande seule, sans pièce jointe ni contexte ajouté.")
+
+
+def decrire_texte(texte: str) -> str:
+    """Repères sur ce que l'éditeur a envoyé, sans publier un extrait de la valeur."""
+    taille = len(texte.encode("utf-8"))
+    sauts = texte.count("\n") + texte.count("\r") - texte.count("\r\n")
+    espaces = len(texte) - len(texte.rstrip(" "))
+    if espaces:
+        fin = "1 espace final" if espaces == 1 else f"{espaces} espaces finaux"
+    elif texte.endswith(("\n", "\r")):
+        fin = "avec fin de ligne"
+    elif texte.endswith("\t"):
+        fin = "avec tabulation finale"
+    elif texte[-1:].isspace():
+        fin = "avec un caractère blanc final"
+    else:
+        fin = "sans espace final"
+    octets = "octets" if taille > 1 else "octet"
+    lignes = "sauts de ligne" if sauts > 1 else "saut de ligne"
+    return f"Texte reçu ({taille} {octets}, {sauts} {lignes}, {fin})"
 
 
 @dataclass(frozen=True, eq=False)
@@ -46,7 +69,9 @@ def commande_copie(blocs: list, limite: int) -> Optional[Copie]:
         if saut:
             entete = entete.removesuffix("\r")
         action, _, chemin = entete.partition(" ")
-        if (len(blocs) != 1 or action not in (COPIER, ANNULER)
+        if len(blocs) != 1:
+            return Copie(erreur=PLUSIEURS_BLOCS)
+        if (action not in (COPIER, ANNULER)
                 or not chemin or chemin != chemin.strip() or not chemin.isprintable()):
             return Copie(erreur=AIDE)
         relatif = Path(chemin)
@@ -63,6 +88,6 @@ def commande_copie(blocs: list, limite: int) -> Optional[Copie]:
         if action == ANNULER:
             return Copie(chemin, erreur=AIDE if saut else "")
         if not valeur:
-            return Copie(chemin, erreur=AIDE)
+            return Copie(chemin, erreur="Aucun texte reçu à copier. " + AIDE)
         return Copie(chemin, valeur)
     return None

@@ -44,7 +44,7 @@ from itertools import count
 from pathlib import Path
 from typing import Callable, Optional
 
-from copie_exacte import Copie, commande_copie
+from copie_exacte import Copie, commande_copie, decrire_texte
 from noyau import StatutGolem
 
 # La version du protocole parlée par `initialize`. Zed en attend 1.
@@ -128,6 +128,8 @@ class Session:
                 return Copie(erreur="Aucune copie en attente pour ce fichier. Vérifie son contenu.")
             if ancienne is not None and self.actifs:
                 self.protegees[cible] = max(self.actifs)
+            if ancienne is not None and copie.erreur:
+                return Copie(erreur="La copie précédente a été retirée. " + copie.erreur)
         return copie
 
     def finir_copie(self, copie: Copie) -> None:
@@ -201,7 +203,9 @@ def decrire_geste(session, nom, args, appel):
         if nom == "ecrire":
             if getattr(session.tour, "copie", None) is not None:
                 numero = appel.rsplit(":", 1)[-1]
-                geste["title"] = f"Copie exacte n°{numero} dans {cible} (refuse pour annuler)"
+                recu = decrire_texte(args["contenu"])
+                geste["title"] = (f"Copie exacte n°{numero} dans {cible}. "
+                                  f"{recu}. Refuse pour annuler.")
             else:
                 geste["title"] = f"Écrire dans {cible}"
             geste["rawInput"] = {"chemin": cible}
@@ -357,7 +361,8 @@ class ServeurACP:
             })
             if not conforme:
                 return repondre("Copie non vérifiée. Vérifie le fichier avant de réessayer.")
-            return repondre(f"Copie vérifiée dans {copie.chemin}.", "end_turn")
+            return repondre(f"Copie vérifiée dans {copie.chemin}. "
+                            f"{decrire_texte(copie.contenu)}.", "end_turn")
         finally:
             session.tour.copie = None
             session.tour.ecriture = None

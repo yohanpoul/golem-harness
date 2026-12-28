@@ -45,13 +45,17 @@ BLEU
 
 La première ligne désigne le fichier. Tout ce qui suit le premier saut de ligne est le texte à écrire. Golem garde les espaces et les retours à la ligne reçus, sans ajouter de saut de ligne final. Le texte remplace tout le fichier. Utilise un chemin relatif dans le dossier de la session, sans lien symbolique. Choisis un fichier autre que `etat.json` et garde le dossier `.git` hors de la copie.
 
-Golem demande la permission habituelle, sauf si le choix pour cet outil vaut déjà pour la session. L’éditeur reçoit le chemin et le numéro de la demande. Le serveur ne transmet ni la commande ni sa valeur au modèle et ne les ajoute pas au fil de conversation. Après l’écriture, il relit les octets du fichier. Si le résultat est incertain, il te le signale sans recommencer.
+Golem demande la permission habituelle, sauf si le choix pour cet outil vaut déjà pour la session. L’éditeur reçoit le chemin et le numéro de la demande. La question indique la taille du texte reçu en octets, le nombre de sauts de ligne et la fin du texte. Si tu as saisi un espace final et que la question indique « sans espace final », refuse l’écriture. L’éditeur a pu modifier la saisie.
+
+Le serveur ne transmet ni la commande ni sa valeur au modèle et ne les ajoute pas au fil de conversation. Après l’écriture, il compare le fichier au texte reçu et rappelle les mêmes indications. Si le résultat est incertain, il te le signale sans recommencer.
 
 - Pour retirer la copie en attente, refuse la demande dans l’éditeur ou envoie `/annuler-copie fiche17.txt` avant que Golem engage l’écriture. Une fois la copie engagée, vérifie le fichier.
 - Pour corriger le texte, renvoie la commande complète avec le même chemin. Elle remplace la copie encore en attente. L’ancien bouton ne peut plus autoriser le nouveau contenu. Les autres fichiers restent indépendants.
 - Une phrase ordinaire ne modifie pas une copie explicite. Tu peux poursuivre le dialogue pendant l’attente si ton éditeur le permet. Pour annuler, utilise toujours le refus ou la commande de retrait.
 
-La commande exige un seul bloc de texte, sans pièce jointe. Le texte doit être non vide et la commande entière doit tenir dans la limite de la session. Un remplacement trop long sur le même chemin retire la copie en attente sans écrire. Certains éditeurs traitent les commandes commençant par une barre oblique ou modifient les espaces avant l’envoi. La vérification porte sur ce que le serveur reçoit.
+La commande exige un seul bloc de texte. Un éditeur peut joindre du contexte au premier message. Si Golem signale plusieurs blocs, il a refusé la commande. Refuse toute ancienne copie que tu souhaites annuler, puis renvoie la commande seule. Si ton éditeur ne te laisse répondre que par un chiffre, choisis le refus avant de corriger le texte.
+
+Une commande seule qui désigne le même fichier mais qui arrive sans texte ou dépasse la limite de la session retire la copie en attente sans écrire. Certains éditeurs interceptent les commandes commençant par une barre oblique, ajoutent des retraits ou enlèvent les espaces finaux. Golem peut vérifier uniquement le texte qui lui parvient.
 
 ## Continuité
 
