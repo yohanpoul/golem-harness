@@ -501,7 +501,7 @@ class ServeurACP:
                     "sessionUpdate": "tool_call",
                     "toolCallId": appel,
                     "kind": NATURES_OUTILS.get(nom, "other"),
-                    "status": "completed",
+                    "status": "failed" if carte.get("echec") else "completed",
                     "title": carte["vase"],
                     "rawOutput": carte["resultat"][:2000],
                 })

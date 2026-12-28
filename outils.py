@@ -287,7 +287,7 @@ def construire_vases(
             parent.encadrer_delegation(enfant)
         # Le client persistant du parent peut être en cours d'utilisation.
         # Transmettre chaque fois le fil complet de l'enfant sur la voie isolée.
-        rapport = enfant.tourner(prompt, ephemere=True, conserver_demande=True)
+        rapport = enfant.tourner(prompt, ephemere=True, conserver_demande=True, _parent=parent)
         if rapport.termine:
             return f"[délégué, {rapport.tours} tour(s)] {rapport.reponse}"
         if rapport.envoi_incertain:
@@ -334,5 +334,6 @@ def construire_vases(
     retenus = noms if noms is not None else [nom for nom, _, _ in vases]
     for nom, description, fonction in vases:
         if nom in retenus:
-            outils.enregistrer(nom, description, fonction)
+            outils.enregistrer(nom, description, fonction,
+                               racine_ecriture=base if nom == "ecrire" else None)
     return outils

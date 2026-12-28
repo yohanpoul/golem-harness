@@ -150,14 +150,15 @@ def analyser_journal(ligne: str) -> dict | None:
             or reste.startswith("le modèle répond")
             or reste.startswith("fin acceptée")):
         return {"type": "reflexion", "tour": int(tour)}
-    match = re.match(r"outil (\w+) [:→] (.*)$", reste, re.DOTALL)
+    match = re.match(r"outil (\w+)( en échec)? [:→] (.*)$", reste, re.DOTALL)
     if match:
         return {
             "type": "outil",
             "tour": int(tour),
             "nom": match.group(1),          # le nom du vase, en clair
             "vase": etiquette_outil(match.group(1)),   # ce que le client voit
-            "resultat": match.group(2),
+            "echec": bool(match.group(2)),
+            "resultat": match.group(3),
         }
     if reste.startswith("contexte étendu"):
         return {

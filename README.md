@@ -32,6 +32,14 @@ Dans le chat du terminal, Golem enregistre le départ possible d’un message av
 
 Cette protection reconnaît le texte identique. Une reformulation, un salon neuf ou une autre connexion à l’éditeur peuvent répéter une action. Avec `--serve`, la protection vaut dans la session en cours. Elle ne permet pas de savoir si le fournisseur a traité ou facturé une demande interrompue.
 
+### Quand le modèle propose deux fois la même écriture
+
+Dans une même demande, Golem évite de réécrire le même texte au même endroit avec son outil d’écriture. La règle vaut aussi pour les tâches qu’il délègue. Si tu refuses ce geste, il ne te redemande pas ton accord pour la même écriture dans cette demande. Un changement de contenu ou de fichier reste soumis aux autorisations habituelles.
+
+Après une écriture confirmée, une nouvelle demande peut écrire à nouveau. Si le retour de l’outil manque, Golem arrête la tâche et suspend sa répétition exacte. Vérifie le fichier avant de poursuivre.
+
+Ce suivi porte sur le dernier texte écrit par cet outil pour chaque chemin résolu. Une commande ou une autre personne peut avoir modifié le fichier depuis. Pour rétablir un contenu dans ce cas, vérifie le fichier et donne un nouvel ordre explicite.
+
 ### Arrêter un tour dans le chat avec interface
 
 Tape `/stop` pour interrompre la suite du tour, y compris une tâche déléguée. Un appel ou un outil déjà engagé peut encore se terminer. Vérifie son résultat avant de recommencer. Le chat reste disponible pour consulter l’état et la file. Les messages en attente reprennent quand l’appel rend la main, ce qui peut prendre du temps si le programme ne répond plus. Utilise `/queue list` pour voir ces messages et `/queue clear` pour vider la file.

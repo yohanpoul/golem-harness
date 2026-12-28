@@ -922,6 +922,7 @@ class Outil:
     nom: str
     description: str
     fonction: Callable[..., str]
+    racine_ecriture: Optional[Path] = None
 
 
 class Outils:
@@ -948,8 +949,21 @@ class Outils:
         finally:
             self._appelant.reset(jeton)
 
-    def enregistrer(self, nom: str, description: str, fonction: Callable[..., str]) -> None:
-        self._outils[nom] = Outil(nom=nom, description=description, fonction=fonction)
+    def enregistrer(self, nom: str, description: str, fonction: Callable[..., str],
+                    *, racine_ecriture: Optional[Path] = None) -> None:
+        self._outils[nom] = Outil(nom, description, fonction, racine_ecriture)
+
+    def ecriture_native(self, nom: Optional[str], args: dict) -> Optional[tuple[Path, str]]:
+        """Même cible que l'outil natif, sans ouvrir de fichier ni créer son dossier."""
+        outil = self._outils.get("ecrire")
+        if (nom != "ecrire" or outil is None or outil.racine_ecriture is None
+                or set(args) != {"chemin", "contenu"}
+                or not all(isinstance(s, str) for s in args.values())):
+            return None
+        try:
+            return (outil.racine_ecriture / args["chemin"]).resolve(), args["contenu"]
+        except (OSError, ValueError, RuntimeError):
+            return None
 
     def noms(self) -> list[str]:
         return [nom for nom in self._outils if nom not in self._desactives]
@@ -1021,6 +1035,7 @@ def construire_outils_defaut(racine: Path) -> Outils:
         'écrire un fichier texte du projet — arguments : '
         '{"chemin": "...", "contenu": "..."}',
         ecrire,
+        racine_ecriture=Path(racine),
     )
     return outils
 
@@ -1275,10 +1290,27 @@ class _HistoriqueSession:
 
 
 @dataclass
+class _Ecritures:
+    """Un seul mandat, y compris les gestes confiés à l'enfant synchrone."""
+    dernier_texte: dict[Path, str] = field(default_factory=dict)
+    refusees: set[tuple[Path, str]] = field(default_factory=set)
+
+    def deja_traitee(self, geste: tuple[Path, str]) -> Optional[str]:
+        if geste in self.refusees:
+            return "Écriture refusée par le client pour cette demande. Ne la redemande pas."
+        cible, texte = geste
+        if self.dernier_texte.get(cible) == texte:
+            return ("Écriture déjà exécutée dans cette demande, non répétée. "
+                    "Si l’état actuel du fichier est important, vérifie-le.")
+        return None
+
+
+@dataclass
 class _Execution:
     """La demande et ses preuves suivent une seule exécution, même imbriquée."""
     tache: str
     observations: list[str] = field(default_factory=list)
+    ecritures: _Ecritures = field(default_factory=_Ecritures)
     conserver_demande: bool = False
     rang: Optional[int] = None
     historique_incomplet: bool = False
@@ -1598,12 +1630,25 @@ class BoucleAgent:
         rapport.avis = avis
         return rapport
 
+    def _effet_incertain(self, nom: str, tour: int) -> RapportBoucle:
+        """Une perte du résultat peut suivre un effet, même chez l'enfant."""
+        self._execution.get().observations.append(AVIS_DOUBLON)
+        self._journaler(f"[tour {tour}] outil {nom} en échec : Échec de la confirmation. {AVIS_DOUBLON}")
+        if getattr(self.modele, "_persistant", False):
+            with self._verrou_fil:
+                self._recharger_fil = True
+        rapport = self._echouer(tour, AVIS_DOUBLON, "gevurah")
+        rapport.avis = AVIS_DOUBLON
+        rapport.envoi_incertain = True
+        return rapport
+
     def tourner(self, tache: str, *, ephemere: bool = False,
                 conserver_demande: bool = False, rang_demande: Optional[int] = None,
                 precedentes: Optional[Precedentes] = None,
                 operation: Optional[str] = None,
                 fil_salon: Optional[list[dict]] = None,
-                arret: Optional[ArretTour] = None) -> RapportBoucle:
+                arret: Optional[ArretTour] = None,
+                _parent: Optional["BoucleAgent"] = None) -> RapportBoucle:
         """Faire tourner la boucle sur une tâche, jusqu'à FIN ou à l'échec.
 
         Quand `ephemere=True` (ex. `/btw`), la boucle lit le fil principal en
@@ -1629,6 +1674,8 @@ class BoucleAgent:
 
         execution = _Execution(tache, conserver_demande=conserver_demande and not ephemere,
                                fil_salon=fil_salon, arret=arret)
+        if _parent is not None:
+            execution.ecritures = _parent._execution.get().ecritures
         if execution.conserver_demande and not self.retrait_actif:
             execution.rang = rang_demande
         jeton = self._execution.set(execution)
@@ -1827,6 +1874,7 @@ class BoucleAgent:
 
                 if reponse.startswith("OUTIL:"):
                     nom, args, erreur = self._analyser_appel(reponse[len("OUTIL:"):])
+                    geste = None
                     if nom is not None and erreur is None:
                         self.outils.verifier_activation(nom)
                     if erreur is not None:
@@ -1847,7 +1895,13 @@ class BoucleAgent:
                         return self._suspendre_ecriture(
                             tache, tour, "Une consigne sans réponse ne tient plus dans le contexte. "
                             "Quel contenu faut-il écrire ?", ephemere)
+                    elif ((geste := self.outils.ecriture_native(nom, args)) is not None
+                          and (deja := execution.ecritures.deja_traitee(geste))):
+                        observation = deja
+                        self._journaler(f"[tour {tour}] {deja}")
                     elif self._refuse(nom, args):
+                        if geste is not None:
+                            execution.ecritures.refusees.add(geste)
                         observation = ("permission refusée "
                                        f"par le client : {nom}")
                         self._journaler(
@@ -1860,26 +1914,30 @@ class BoucleAgent:
                         with garde as motif:
                             if motif is not None:
                                 return self._suspendre_ecriture(tache, tour, motif, ephemere)
+                            if nom == "ecrire" and self.outils.ecriture_native(nom, args) != geste:
+                                return self._suspendre_ecriture(
+                                    tache, tour, "La cible ou le contenu a changé.", ephemere)
                             try:
                                 self.outils.verifier_activation(nom)
                                 _verifier_arret(outil=True)
                                 observation = self.outils.appeler_pour(self, nom, args)
+                                if geste is None and not isinstance(observation, str):
+                                    observation = "erreur de l'outil : résultat illisible"
                             except Interruption:
                                 raise
                             except RefusContexte as exc:
                                 execution.observations.append(str(exc))
                                 return self._refus_contexte(tour, str(exc), appel_isole, delegue=True)
                             except EnvoiIncertain:
-                                # Une délégation peut déjà avoir agi. Rendre
-                                # la main sans redonner la tâche au modèle.
-                                execution.observations.append(AVIS_DOUBLON)
-                                self._journaler(f"[tour {tour}] outil {nom} : {AVIS_DOUBLON}")
-                                rapport = self._echouer(tour, AVIS_DOUBLON, "gevurah")
-                                rapport.avis = AVIS_DOUBLON
-                                rapport.envoi_incertain = True
-                                return rapport
+                                observation = None
                             except Exception as exc:  # erreur de l'outil, pas de la boucle
-                                observation = f"erreur de l'outil : {exc}"
+                                observation = None if geste is not None else f"erreur de l'outil : {exc}"
+                        # Ne pas attendre le client sous le verrou du geste.
+                        if observation is None or (geste is not None and
+                                                   (not isinstance(observation, str) or not observation.strip())):
+                            return self._effet_incertain(nom, tour)
+                        if geste is not None:
+                            execution.ecritures.dernier_texte[geste[0]] = geste[1]
                         execution.observations.append(observation)
                         _verifier_arret()
                         self._journaler(f"[tour {tour}] outil {nom} : {_couper(observation)}")

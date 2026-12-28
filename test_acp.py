@@ -833,6 +833,27 @@ class TestACP(unittest.TestCase):
                 if not futur.done():
                     self.traite("session/cancel", {"sessionId": session})
 
+    def teste_une_ecriture_sans_retour_est_signalee_sur_le_bon_appel(self):
+        session = self._ouvrir_ecriture()
+        boucle = self.serveur.sessions[session].boucle
+        agir = boucle.outils.appeler
+
+        def incident(nom, args):
+            agir(nom, args)
+            raise OSError("retour perdu")
+
+        with patch.object(boucle.outils, "appeler", incident):
+            with self._en_attente(session) as (q, f):
+                self._choisir(q, "allow-once")
+                self.assertEqual("refusal", f.result(3)["stopReason"])
+        self.assertEqual("bonjour", (self.dossier / "geste.txt").read_text())
+        self.assertIn("doublon", self.fragments()[-1])
+        cartes = [json.loads(e).get("params", {}).get("update", {}) for e in self.envois]
+        outil, = [c for c in cartes if c.get("sessionUpdate") == "tool_call"]
+        self.assertEqual(q["params"]["toolCall"]["toolCallId"], outil["toolCallId"])
+        self.assertEqual("failed", outil["status"])
+        self.assertEqual(0, self.prompt(session)["tours"])
+
     def teste_delegation_interruption_et_refus_permanent_dans_la_session(self):
         for action in ("annuler", "refuser"):
             with self.subTest(action=action):
