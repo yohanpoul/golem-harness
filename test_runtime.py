@@ -13,12 +13,13 @@ Lancer :  python3 -m unittest test_runtime -v
 from __future__ import annotations
 
 import io
+import json
 import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from golem import ETAT_DEFAUT, principal
 from noyau import HarnaisKabbalistique, Inscription, NiveauMemoire, StatutGolem
@@ -740,6 +741,56 @@ class FauxRunner(unittest.TestCase):
 class TestModeleCLI(unittest.TestCase):
     """La voie du client `agy` : la route que l'API directe ne sert pas."""
 
+    def test_remise_unique_meme_si_la_reponse_manque_apres_ecriture(self):
+        for panne in ("eof", "partie", "ecriture", "vidage", "lecture", "court", "erreur"):
+            with self.subTest(panne=panne):
+                modele = ModeleCLI(["agy"], model="m")
+                depots = []
+
+                def ouvrir():
+                    proc = Mock()
+
+                    def envoyer(ligne):
+                        depots.append(json.loads(ligne))
+                        if panne == "ecriture":
+                            raise BrokenPipeError()
+                        return 1 if panne == "court" else len(ligne)
+
+                    proc.stdin.write.side_effect = envoyer
+                    if panne == "vidage":
+                        proc.stdin.flush.side_effect = OSError("coupure")
+                    proc.stdout.readline.return_value = ""
+                    if panne == "lecture":
+                        proc.stdout.readline.side_effect = OSError("interruption")
+                    if panne == "partie":
+                        proc.stdout.readline.side_effect = [
+                            '{"event":"step_update","step_update":{"step_type":"agent_response",'
+                            '"text_delta":"FIN: incomplet"}}', ""]
+                    if panne == "erreur":
+                        proc.stdout.readline.return_value = '{"event":"result","result":{"status":"ERROR"}}'
+                    proc.stderr.read.return_value = ""
+                    return proc
+
+                with patch.object(modele, "_assurer_processus", side_effect=ouvrir) as demarrage:
+                    with self.assertRaises(ModeleError):
+                        modele.prier([{"role": "user", "content": "Dépose le relevé"}])
+                self.assertEqual(1, demarrage.call_count)
+                self.assertEqual(1, len(depots))
+                self.assertEqual("Dépose le relevé", depots[0]["message"]["content"])
+
+    def test_remise_unique_echec_certain_avant_ouverture_puis_reprise(self):
+        modele = ModeleCLI(["agy"], model="m")
+        boucle = BoucleAgent(_harnais(), modele, Outils())
+        proc = Mock()
+        proc.stdin.write.side_effect = len
+        proc.stdout.readline.return_value = '{"event":"result","result":{"response":"FIN: oui"}}'
+        with patch.object(modele, "_assurer_processus",
+                          side_effect=[ModeleError("pas encore ouvert"), proc]):
+            self.assertFalse(boucle.tourner("La même demande").termine)
+            self.assertFalse(proc.stdin.write.called)
+            self.assertEqual("oui", boucle.tourner("La même demande").reponse)
+        proc.stdin.write.assert_called_once()
+
     def test_il_construit_l_appel_du_client(self):
         runner = FauxRunner(sortie="prêt\n")
         texte = ModeleCLI(["agy"], model="gemini-4-neon-high",
@@ -791,6 +842,92 @@ class TestModeleCLI(unittest.TestCase):
 
 class TestStreamingHTTP(unittest.TestCase):
     """Le streaming HTTP SSE direct sur ModeleAPI (OpenAI-compatible et code-assist)."""
+
+    def test_remise_unique_un_flux_interrompu_ne_valide_pas_la_fin_ni_un_outil(self):
+        for texte in ("FIN: terminé", 'OUTIL: lire {"chemin":"note"}'):
+            for fin in ("", "corrompu", "erreur", "limite"):
+                with self.subTest(texte=texte, fin=fin):
+                    flux = ['data: ' + json.dumps({"choices": [{"delta": {"content": texte}}]})]
+                    if fin == "corrompu":
+                        flux += ["data: {", "data: [DONE]"]
+                    if fin == "erreur":
+                        flux += ['data: {"error":{"message":"coupure"}}', "data: [DONE]"]
+                    if fin == "limite":
+                        flux += ['data: {"choices":[{"finish_reason":"length"}]}', "data: [DONE]"]
+                    envois = Mock(return_value=flux)
+                    modele = ModeleAPI(model="m", transport_stream=envois)
+                    outils = Outils()
+                    lire = Mock(return_value="OK")
+                    outils.enregistrer("lire", "lecture", lire)
+                    boucle = BoucleAgent(_harnais(), modele, outils, sur_delta=lambda _: None)
+                    rapport = boucle.tourner("Lis la note")
+                    self.assertFalse(rapport.termine)
+                    self.assertIn("doublon", rapport.avis or "")
+                    self.assertFalse(boucle.tourner("Lis la note").termine)
+                    lire.assert_not_called()
+                    envois.assert_called_once()
+                    self.assertFalse(boucle._fil)
+
+    def test_remise_unique_paquet_invalide_entre_deux_fragments(self):
+        debut = 'data: {"choices":[{"delta":{"content":"FIN: oui"}}]}'
+        for paquet in ({}, {"choices":[None]}, {"choices":[{"delta":{"content":["a"]}}]},
+                       {"choices":[{"finish_reason":"tool_calls"}]}):
+            with self.subTest(paquet=paquet):
+                envois = Mock(return_value=[debut, "data: " + json.dumps(paquet), "data: [DONE]"])
+                modele = ModeleAPI(model="m", transport_stream=envois)
+                boucle = BoucleAgent(_harnais(), modele, Outils(), sur_delta=lambda _: None)
+                self.assertTrue(boucle.tourner("lecture").envoi_incertain)
+                self.assertFalse(boucle.tourner("lecture").termine)
+                envois.assert_called_once()
+        flux = [debut, 'data: {"choices":[],"usage":{"total_tokens":12}}', "data: [DONE]"]
+        modele = ModeleAPI(model="m", transport_stream=Mock(return_value=flux))
+        self.assertEqual("FIN: oui", modele.prier([], sur_delta=lambda _: None))
+
+    def test_remise_unique_code_assist_signale_un_echec(self):
+        candidat = {"content": {"parts": [{"text": "FIN: oui"}]}}
+        def bloc(fin):
+            return {"response": {"candidates": [dict(candidat, finishReason=fin)]}}
+
+        for fin in ("MAX_TOKENS", "SAFETY", "STOP"):
+            for flux in (False, True):
+                with self.subTest(fin=fin, flux=flux):
+                    envois = Mock(return_value=bloc(fin))
+                    lignes = Mock(return_value=["data: " + json.dumps(bloc(fin))])
+                    modele = ModeleAPI(model="m", protocole="code-assist", transport=envois,
+                                       transport_stream=lignes)
+                    boucle = BoucleAgent(_harnais(), modele, Outils(),
+                                         sur_delta=(lambda _: None) if flux else None)
+                    rapport = boucle.tourner("lecture")
+                    self.assertEqual(fin == "STOP", rapport.termine)
+                    self.assertEqual(fin != "STOP", rapport.envoi_incertain)
+                    self.assertEqual(1, envois.call_count + lignes.call_count)
+        for suite in ("{", '{"error":{"code":500}}'):
+            lignes = Mock(return_value=['data: ' + json.dumps({"response": {"candidates": [candidat]}}),
+                                         "data: " + suite])
+            modele = ModeleAPI(model="m", protocole="code-assist", transport_stream=lignes)
+            boucle = BoucleAgent(_harnais(), modele, Outils(), sur_delta=lambda _: None)
+            self.assertTrue(boucle.tourner("lecture").envoi_incertain)
+            self.assertFalse(boucle.tourner("lecture").termine)
+            lignes.assert_called_once()
+
+    def test_remise_unique_fin_signalee_sans_marqueur_done_et_lecture_json(self):
+        for flux in (['data: {"choices":[{"delta":{"content":"FIN: oui"},"finish_reason":"stop"}]}'],
+                     ['{"choices":[{"message":{"content":"FIN: oui"}}]}']):
+            envois = Mock(return_value=flux)
+            m = ModeleAPI(model="m", transport_stream=envois)
+            self.assertEqual("FIN: oui", m.prier([{"role": "user", "content": "ok"}],
+                                                 sur_delta=lambda _: None))
+            envois.assert_called_once()
+
+    def test_remise_unique_anthropic_attend_la_fin_du_message(self):
+        fragment = 'data: {"type":"content_block_delta","delta":{"text":"FIN: oui"}}'
+        for fin in ("", 'data: {"type":"message_stop"}'):
+            envois = Mock(return_value=[fragment, fin])
+            m = ModeleAPI(model="m", protocole="anthropic", transport_stream=envois)
+            b = BoucleAgent(_harnais(), m, Outils(), sur_delta=lambda _: None)
+            r = b.tourner("Oui ?")
+            self.assertEqual(bool(fin), r.termine)
+            envois.assert_called_once()
 
     def test_streaming_openai_envoie_deltas_et_assemble_texte(self):
         appels = []

@@ -501,6 +501,26 @@ class TestACP(unittest.TestCase):
         self.assertIn("error", retour)
         self.assertEqual(1, len(appels))
 
+    def teste_remise_unique_dans_la_session_apres_un_retour_incertain(self):
+        session, boucle = self._conversation(["FIN: oui"])
+        depots = []
+
+        def envoyer(url, entetes, corps):
+            depots.append(corps["messages"][-1]["content"])
+            if len(depots) == 1:
+                raise OSError("coupure")
+            return {"choices": [{"message": {"content": "FIN: oui"}}]}
+
+        boucle.modele = runtime.ModeleAPI(model="m", transport=envoyer)
+        for _ in range(2):
+            r = self.prompt(session, "Opération X")
+            self.assertEqual("refusal", r["stopReason"])
+            self.assertIn("doublon", self.fragments()[-1])
+        self.assertEqual(["Opération X"], depots)
+        self.assertEqual("end_turn", self.prompt(session, "Autre demande")["stopReason"])
+        self.assertEqual(["Opération X", "Autre demande"], depots)
+        self.assertEqual("end_turn", self.prompt(self.ouvre(), "Opération X")["stopReason"])
+
     def teste_un_rejet_pendant_une_attente_reste_lie_a_sa_demande(self):
         session, boucle = self._conversation([
             'OUTIL: ecrire {"chemin": "geste.txt", "contenu": "bonjour"}',

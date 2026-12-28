@@ -45,7 +45,7 @@ try:
 except ImportError:  # pas de Textual : le REPL sobre prend le relais
     TEXTUAL = False
 
-from runtime import BoucleAgent, ModeleError
+from runtime import AVIS_DOUBLON, BoucleAgent, ModeleError, empreinte_demande
 import commandes as _cmd
 import config as _config
 import providers as _providers
@@ -1361,6 +1361,7 @@ class GolemConversation(App):
         self._statusbar_visible = bool(cfg.get("statusbar", True))
         self._goal = str(cfg.get("goal", "") or "")
         self._file_attente: list[str] = []
+        self._operation_en_cours: Optional[str] = None
         self._outils_sauves: dict[str, object] = {}
         self._worker_tour = None
         self._stats_tours = 0
@@ -1590,9 +1591,22 @@ class GolemConversation(App):
         demande: dict | None = None,
         ephemere: bool = False,
     ) -> None:
+        if empreinte_demande(texte) in self.boucle.envois_incertains():
+            self._ajouter_entree({"type": "note", "texte": AVIS_DOUBLON})
+            return
         if demande is not None:
-            # Tant que la boucle n'a pas rendu son bilan, la sûreté est inconnue.
+            # Un arrêt brutal peut précéder le bilan, y compris pendant une relance.
+            avant = demande.get("relance_sure", True)
             demande["relance_sure"] = False
+            self._operation_en_cours = texte
+            if not self._sauvegarder_session_courante():
+                self._operation_en_cours = None
+                demande["relance_sure"] = avant is True
+                self._ajouter_entree({
+                    "type": "note",
+                    "texte": "Rien envoyé. La sauvegarde du salon est nécessaire avant l’envoi.",
+                })
+                return
         self._stats_chars_in += len(texte)
         prompt_eff = self._preparer_prompt_avec_preferences(texte)
         self._occupe = True
@@ -1712,6 +1726,9 @@ class GolemConversation(App):
                     titre = str(e.get("texte", ""))[:60]
                     break
         fil_courant = getattr(self.boucle, "_fil", None)
+        suspensions = self.boucle.envois_incertains()
+        if self._operation_en_cours is not None:
+            suspensions.add(empreinte_demande(self._operation_en_cours))
         _config.sauvegarder_session(
             self.chemin_etat.parent,
             self._session_id,
@@ -1724,6 +1741,7 @@ class GolemConversation(App):
                 "goal": self._goal,
                 "tours": self._stats_tours,
                 "positions_fil": list(self._positions_fil),
+                "envois_incertains": sorted(suspensions),
             },
             fil=list(fil_courant) if isinstance(fil_courant, list) else None,
         )
@@ -1779,6 +1797,7 @@ class GolemConversation(App):
             self._session_id = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             self._session_titre = args.strip()
             self._historique_salon = []
+            self.boucle.restaurer_envois([])
             self._actions_tour = []
             self._tampon_flux = ""
             self._masquer_flux()
@@ -1855,6 +1874,8 @@ class GolemConversation(App):
             self._session_titre = str(trouvee.get("titre", ""))
             self._historique_salon = list(trouvee.get("historique", []))
             meta = trouvee.get("meta")
+            envois = meta.get("envois_incertains") if isinstance(meta, dict) else None
+            self.boucle.restaurer_envois(envois if isinstance(envois, list) else [])
             positions_fil = meta.get("positions_fil") if isinstance(meta, dict) else None
             fil, positions, incertain = _cmd.restaurer_fil(
                 self._historique_salon, trouvee.get("fil"), positions_fil
@@ -1915,8 +1936,7 @@ class GolemConversation(App):
                 "texte": f"ajouté à la file d'attente ({len(self._file_attente)}) : {texte_q[:60]}",
             })
             if not self._occupe:
-                prochain = self._file_attente.pop(0)
-                self._soumettre_demande(prochain)
+                self._traiter_file()
             return
         if nom == "btw":
             if not args.strip():
@@ -2431,6 +2451,9 @@ class GolemConversation(App):
                 self._ajouter_entree({"type": "note", "texte": "Aucune demande à relancer dans ce salon."})
                 return
             _, demande = demandes[-1]
+            if empreinte_demande(demande["texte"]) in self.boucle.envois_incertains():
+                self._ajouter_entree({"type": "note", "texte": AVIS_DOUBLON})
+                return
             if demande.get("relance_sure") is not True or not demande.get("texte", "").strip():
                 self._ajouter_entree({
                     "type": "note",
@@ -2682,7 +2705,8 @@ class GolemConversation(App):
     def _tourner(self, texte: str, *, ephemere: bool = False, demande: dict | None = None) -> None:
         """Le tour complet de la boucle, hors thread principal."""
         try:
-            rapport = self.boucle.tourner(texte, ephemere=ephemere)
+            operation = demande.get("texte") if demande is not None else None
+            rapport = self.boucle.tourner(texte, ephemere=ephemere, operation=operation)
         except ModeleError as exc:
             self._emettre(self._clore_tour, None, f"échec : {exc}", ephemere, demande)
             return
@@ -2694,6 +2718,7 @@ class GolemConversation(App):
     def _clore_tour(self, rapport, erreur: str | None, ephemere: bool = False,
                     demande: dict | None = None) -> None:
         self._occupe = False
+        self._operation_en_cours = None
         self._worker_tour = None
         self._tampon_flux = ""
         self._masquer_flux()
@@ -2713,11 +2738,13 @@ class GolemConversation(App):
         if erreur is not None:
             self._ajouter_entree({"type": "erreur", "texte": erreur})
             if demande is not None:
+                self.boucle.suspendre_envoi(demande["texte"])
+                self._ajouter_entree({"type": "note", "texte": AVIS_DOUBLON})
                 self._sauvegarder_session_courante()
             self._texte_etat("échec")
         elif rapport is not None:
             if demande is not None:
-                demande["relance_sure"] = not rapport.outil_appele
+                demande["relance_sure"] = not (rapport.outil_appele or rapport.envoi_incertain)
             self._ecrire_rapport(rapport, ephemere=ephemere)
             self._persister()
             self._texte_etat(f"prêt · {duree_totale:.1f}s · {datetime.now():%H:%M}")
@@ -2725,11 +2752,20 @@ class GolemConversation(App):
             self._texte_etat("prêt")
 
         self._maj_chrome()
-        if self._file_attente:
-            prochain = self._file_attente.pop(0)
-            self._soumettre_demande(prochain)
+        self._traiter_file()
+
+    def _traiter_file(self) -> None:
+        # Un refus immédiat ne déclenche aucun rappel de fin de tour.
+        if getattr(self, "_traitement_file", False):
             return
-        self.query_one("#saisie", TextArea).focus()
+        self._traitement_file = True
+        try:
+            while self._file_attente and not self._occupe:
+                self._soumettre_demande(self._file_attente.pop(0))
+            if not self._occupe:
+                self.query_one("#saisie", TextArea).focus()
+        finally:
+            self._traitement_file = False
 
     def _sur_delta(self, morceau: str) -> None:
         """Reçoit un morceau de réponse en direct depuis le fil du modèle."""

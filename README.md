@@ -24,6 +24,14 @@ La commande d'installation initialise le dossier privé `data/`. Une seconde ins
 
 Pour une tâche unique, passe la demande entre guillemets. Pour un client compatible, utilise `--serve`. L'option `--dossier` choisit l'espace de travail. Utilise un dossier d'essai sans données sensibles. Les permissions ne garantissent pas l'isolation du système de fichiers.
 
+### Reprendre après une coupure
+
+Si la connexion se coupe, la demande a peut-être déjà eu un effet. Golem évite de la renvoyer automatiquement. Vérifie le résultat avant toute nouvelle action.
+
+Dans le chat du terminal, Golem enregistre le départ possible d’un message avant l’envoi. Si cet enregistrement échoue, le message reste sur ta machine. Si le départ reste incertain, Golem suspend la même saisie et `/retry` dans ce salon, même après `/resume`. Une autre question reste possible. Si le modèle a répondu sans appeler d’outil, tu peux lui redemander une réponse avec `/retry`.
+
+Cette protection reconnaît le texte identique. Une reformulation, un salon neuf ou une autre connexion à l’éditeur peuvent répéter une action. Avec `--serve`, la protection vaut dans la session en cours. Elle ne permet pas de savoir si le fournisseur a traité ou facturé une demande interrompue.
+
 ### Confirmer une action dans un éditeur
 
 Avec `--serve`, Golem demande au client de confirmer une écriture, une commande ou une tâche déléguée. Vérifie la cible et l’action proposées. Tu peux accepter ou refuser une fois, ou appliquer ton choix à toutes les utilisations de cet outil dans cette session. Une lecture déjà autorisée peut continuer pendant l’attente.

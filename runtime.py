@@ -33,6 +33,7 @@ from __future__ import annotations
 import atexit
 import bisect
 import inspect
+import hashlib
 import json
 import re
 import shutil
@@ -71,6 +72,19 @@ LIMITE_OBSERVATION = 4000
 
 class ModeleError(Exception):
     """Le modèle n'a pas répondu, ou sa réponse est illisible."""
+
+
+class EnvoiIncertain(ModeleError):
+    """Un départ est possible, sans résultat complet et exploitable."""
+
+
+AVIS_DOUBLON = ("La demande a peut-être déjà eu un effet. Renvoi suspendu pour éviter "
+                "un doublon. Vérifie le résultat avant de poursuivre.")
+
+
+def empreinte_demande(texte: str) -> str:
+    """La saisie exacte, indépendante des préférences ajoutées par l'interface."""
+    return hashlib.sha256(texte.encode("utf-8")).hexdigest()
 
 
 class Modele(Protocol):
@@ -130,7 +144,7 @@ def _transport_http_stream(url: str, en_tetes: dict, corps: dict) -> Iterable[st
 
     with reponse:
         for brut in reponse:
-            yield brut.decode("utf-8", errors="replace")
+            yield brut.decode("utf-8")
 
 
 # Signature d'un transport : (url, en_tetes, corps) -> réponse brute (dict).
@@ -210,6 +224,17 @@ class ModeleAPI:
     ) -> str:
         if not self.model:
             raise ModeleError("aucun modèle nommé : --modele-nom ou GOLEM_MODELE")
+        try:
+            texte = self._demander(messages, sur_delta)
+            if not isinstance(texte, str) or not texte.strip():
+                raise ModeleError("Le fournisseur n’a pas rendu de texte.")
+            return texte
+        except (ModeleError, OSError, TypeError, ValueError, AttributeError, KeyError, IndexError) as exc:
+            # Un défaut de lecture peut suivre une requête déjà traitée.
+            raise EnvoiIncertain(str(exc)) from exc
+
+    def _demander(self, messages: list[dict],
+                  sur_delta: Optional[Callable[[str], None]]) -> str:
         if self.protocole == "code-assist":
             return self._prier_abonnement(messages, sur_delta=sur_delta)
         if self.protocole == "anthropic":
@@ -224,6 +249,8 @@ class ModeleAPI:
             return self._prier_stream_openai(url, corps, sur_delta)
         reponse = self._transport(url, self._en_tetes(), corps)
         try:
+            if reponse["choices"][0].get("finish_reason") not in (None, "stop"):
+                raise ModeleError("Réponse interrompue par le fournisseur.")
             return reponse["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ModeleError(f"réponse du modèle illisible : {exc}") from exc
@@ -256,6 +283,7 @@ class ModeleAPI:
         if sur_delta is not None and self._transport_stream is not None:
             corps_flux = dict(corps, stream=True)
             morceaux: list[str] = []
+            termine = False
             for ligne in self._transport_stream(url, self._en_tetes(), corps_flux):
                 s = ligne.strip()
                 if not s.startswith("data:"):
@@ -263,10 +291,15 @@ class ModeleAPI:
                 charge = s[5:].strip()
                 if not charge or charge == "[DONE]":
                     continue
-                try:
-                    paquet = json.loads(charge)
-                except json.JSONDecodeError:
-                    continue
+                paquet = json.loads(charge)
+                if not isinstance(paquet, dict) or not paquet.get("type") or paquet.get("type") == "error":
+                    raise ModeleError("Le fournisseur a interrompu le flux.")
+                if paquet.get("type") == "message_stop":
+                    termine = True
+                    break
+                if paquet.get("type") == "message_delta" and (
+                        paquet.get("delta") or {}).get("stop_reason") not in (None, "end_turn", "stop_sequence"):
+                    raise ModeleError("Réponse interrompue par le fournisseur.")
                 if paquet.get("type") == "content_block_delta":
                     delta = (paquet.get("delta") or {}).get("text") or ""
                     if delta:
@@ -275,12 +308,16 @@ class ModeleAPI:
                             sur_delta(delta)
                         except Exception:
                             pass
+            if not termine:
+                raise ModeleError("Flux interrompu avant la fin du message.")
             texte = "".join(morceaux).strip()
             if not texte:
                 raise ModeleError("Anthropic n'a rendu aucun texte en streaming")
             return texte
         reponse = self._transport(url, self._en_tetes(), corps)
         try:
+            if reponse.get("stop_reason") not in (None, "end_turn", "stop_sequence"):
+                raise ModeleError("Réponse interrompue par le fournisseur.")
             blocs = reponse["content"]
             texte = "".join(
                 b.get("text", "") for b in blocs if b.get("type") == "text"
@@ -303,6 +340,7 @@ class ModeleAPI:
         morceaux: list[str] = []
         brut_non_sse: list[str] = []
         vu_sse = False
+        termine = False
         for ligne in self._transport_stream(url, self._en_tetes(), corps_flux):
             s = ligne.strip()
             if not s or s.startswith(":"):
@@ -311,12 +349,22 @@ class ModeleAPI:
                 vu_sse = True
                 charge = s[5:].strip()
                 if charge == "[DONE]":
+                    termine = True
                     break
-                try:
-                    paquet = json.loads(charge)
-                except json.JSONDecodeError:
+                paquet = json.loads(charge)
+                if not isinstance(paquet, dict) or paquet.get("error"):
+                    raise ModeleError("Le fournisseur a interrompu le flux.")
+                choix = paquet.get("choices")
+                if choix == [] and isinstance(paquet.get("usage"), dict):
                     continue
-                delta = _extraire_delta_openai(paquet)
+                if not isinstance(choix, list) or not choix or not isinstance(choix[0], dict):
+                    raise ModeleError("Fragment de réponse illisible.")
+                fin = choix[0].get("finish_reason")
+                if fin not in (None, "stop"):
+                    raise ModeleError("Réponse interrompue par le fournisseur.")
+                if fin == "stop":
+                    termine = True
+                delta = _extraire_delta_openai(choix[0])
                 if delta:
                     morceaux.append(delta)
                     try:
@@ -326,14 +374,18 @@ class ModeleAPI:
             elif not vu_sse:
                 brut_non_sse.append(s)
 
+        if vu_sse and not termine:
+            raise ModeleError("Flux interrompu avant la fin du message.")
         if morceaux:
             return "".join(morceaux)
 
         # Certains serveurs OpenAI-compatibles ignorent `stream: true` et
         # renvoient un unique objet JSON : on le lit proprement sans échouer.
-        if brut_non_sse:
+        if brut_non_sse and not vu_sse:
             try:
                 reponse = json.loads("".join(brut_non_sse))
+                if reponse["choices"][0].get("finish_reason") not in (None, "stop"):
+                    raise ModeleError("Réponse interrompue par le fournisseur.")
                 texte = reponse["choices"][0]["message"]["content"]
             except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
                 raise ModeleError(f"réponse du modèle illisible : {exc}") from exc
@@ -392,13 +444,15 @@ class ModeleAPI:
             if not s.startswith("data:"):
                 continue
             charge = s[5:].strip()
-            if not charge or charge == "[DONE]":
+            if charge == "[DONE]":
+                break
+            if not charge:
                 continue
-            try:
-                paquet = json.loads(charge)
-                parties = paquet["response"]["candidates"][0]["content"]["parts"]
-            except (json.JSONDecodeError, KeyError, IndexError, TypeError):
+            paquet = json.loads(charge)
+            reponse = paquet["response"]
+            if not reponse.get("candidates") and reponse.get("usageMetadata"):
                 continue
+            parties = _parties_abonnement(paquet)
             for partie in parties:
                 if partie.get("thought"):
                     continue
@@ -415,19 +469,31 @@ class ModeleAPI:
         return texte
 
 
-def _extraire_delta_openai(paquet: dict) -> str:
-    """Extrait le fragment de texte d'un événement SSE OpenAI-compatible."""
-    try:
-        choix = paquet["choices"][0]
-        delta = choix.get("delta") or {}
-        if "content" in delta and delta["content"]:
-            return str(delta["content"])
-        msg = choix.get("message") or {}
-        if "content" in msg and msg["content"]:
-            return str(msg["content"])
-    except (KeyError, IndexError, TypeError, AttributeError):
-        return ""
+def _extraire_delta_openai(choix: dict) -> str:
+    """Un rôle ou un marqueur de fin peut être fourni sans texte."""
+    for cle in ("delta", "message"):
+        bloc = choix.get(cle)
+        if bloc is None:
+            continue
+        if not isinstance(bloc, dict):
+            raise ModeleError("Fragment de réponse illisible.")
+        contenu = bloc.get("content")
+        if contenu is not None:
+            if not isinstance(contenu, str):
+                raise ModeleError("Texte du modèle illisible.")
+            return contenu
+    if "delta" not in choix and "message" not in choix and not choix.get("finish_reason"):
+        raise ModeleError("Fragment de réponse manquant.")
     return ""
+
+
+def _parties_abonnement(reponse: dict) -> list:
+    candidat = reponse["response"]["candidates"][0]
+    if candidat.get("finishReason") not in (None, "STOP"):
+        raise ModeleError("Réponse interrompue par le fournisseur.")
+    if "content" not in candidat and candidat.get("finishReason") == "STOP":
+        return []
+    return candidat["content"]["parts"]
 
 
 def _lire_reponse_abonnement(reponse: dict) -> str:
@@ -438,7 +504,7 @@ def _lire_reponse_abonnement(reponse: dict) -> str:
     : seule une partie sans `thought` porte le texte rendu.
     """
     try:
-        parties = reponse["response"]["candidates"][0]["content"]["parts"]
+        parties = _parties_abonnement(reponse)
     except (KeyError, IndexError, TypeError) as exc:
         raise ModeleError(f"réponse du modèle illisible : {exc}") from exc
     texte = "".join(p.get("text", "") for p in parties if not p.get("thought")).strip()
@@ -630,10 +696,12 @@ class ModeleCLI:
             with tempfile.TemporaryDirectory(prefix="golem-synthese-") as dossier:
                 proc = subprocess.run(commande, cwd=dossier, text=True, capture_output=True,
                                       stdin=subprocess.DEVNULL, timeout=self.timeout)
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except subprocess.TimeoutExpired as exc:
+            raise EnvoiIncertain("Délai dépassé pendant la demande isolée.") from exc
+        except OSError as exc:
             raise ModeleError("Synthèse isolée indisponible.") from exc
-        if proc.returncode:
-            raise ModeleError("Échec du processus de synthèse.")
+        if proc.returncode or not proc.stdout.strip():
+            raise EnvoiIncertain("Échec du processus de synthèse.")
         return proc.stdout.strip()
 
     def reconstruire_contexte(self) -> None:
@@ -654,84 +722,62 @@ class ModeleCLI:
         sur_delta: Optional[Callable[[str], None]] = None,
     ) -> str:
         with self._lock:
-            for tentative in range(2):
-                proc = self._assurer_processus()
-                contenu = self._message_pour_session(messages)
-                paquet = json.dumps(
-                    {
-                        "event": "user",
-                        "message": {"role": "user", "content": contenu},
-                    },
-                    ensure_ascii=False,
-                )
-                try:
-                    assert proc.stdin is not None and proc.stdout is not None
-                    proc.stdin.write(paquet + "\n")
-                    proc.stdin.flush()
-                except OSError:
-                    self._fermer_interne()
-                    if tentative == 0:
-                        continue
-                    raise ModeleError("connexion perdue avec le client agy")
-
-                morceaux: list[str] = []
-                reponse_finale: Optional[str] = None
-                erreur_statut: Optional[str] = None
-                while True:
-                    ligne = proc.stdout.readline()
-                    if not ligne:
-                        break
-                    try:
-                        ev = json.loads(ligne)
-                    except json.JSONDecodeError:
-                        continue
-                    nom_ev = ev.get("event")
-                    if nom_ev == "step_update":
-                        su = ev.get("step_update") or {}
-                        if su.get("step_type") == "agent_response":
-                            delta = su.get("text_delta") or ""
-                            if delta:
-                                morceaux.append(delta)
-                                if sur_delta is not None:
-                                    try:
-                                        sur_delta(delta)
-                                    except Exception:
-                                        pass
-                    elif nom_ev == "result":
-                        res = ev.get("result") or {}
-                        if res.get("status") == "ERROR":
-                            erreur_statut = (
-                                res.get("error")
-                                or res.get("response")
-                                or "erreur inconnue d'agy"
-                            )
-                        else:
-                            reponse_finale = res.get("response") or "".join(morceaux)
-                        break
-
-                if erreur_statut is not None:
-                    self._fermer_interne()
-                    raise ModeleError(f"agy a échoué : {str(erreur_statut)[:200]}")
-                if reponse_finale is not None:
-                    texte = reponse_finale.strip()
-                    if not texte:
-                        raise ModeleError("le client n'a rendu aucun texte")
-                    self._tours_session += 1
-                    return texte
-
-                err_txt = ""
-                try:
-                    if proc.stderr is not None:
-                        err_txt = proc.stderr.read().strip()[:200]
-                except OSError:
-                    pass
+            proc = self._assurer_processus()
+            contenu = self._message_pour_session(messages)
+            paquet = json.dumps({
+                "event": "user",
+                "message": {"role": "user", "content": contenu},
+            }, ensure_ascii=False) + "\n"
+            if proc.stdin is None or proc.stdout is None:
                 self._fermer_interne()
-                if tentative == 0:
-                    continue
-                raise ModeleError(
-                    f"le client agy s'est arrêté : {err_txt or 'fin de flux'}"
-                )
-        raise ModeleError("le client agy n'a pas répondu")
+                raise ModeleError("Le client n’est pas prêt. Aucun message envoyé.")
+            # Dès le premier essai d'écriture, la réception n'est plus exclue.
+            # Ne jamais rouvrir le processus pour répéter ce même geste.
+            try:
+                if proc.stdin.write(paquet) != len(paquet):
+                    raise EnvoiIncertain("Envoi incomplet au client.")
+                proc.stdin.flush()
+                texte = self._lire_resultat(proc.stdout, sur_delta)
+            except (OSError, ValueError, TypeError, EnvoiIncertain) as exc:
+                self._fermer_interne()
+                if isinstance(exc, EnvoiIncertain):
+                    raise
+                raise EnvoiIncertain("Connexion interrompue avec le client.") from exc
+            self._tours_session += 1
+            return texte
+
+    @staticmethod
+    def _lire_resultat(flux, sur_delta: Optional[Callable[[str], None]]) -> str:
+        morceaux: list[str] = []
+        while True:
+            ligne = flux.readline()
+            if not ligne:
+                raise EnvoiIncertain("Fin du flux avant le résultat du client.")
+            if not ligne.strip():
+                continue
+            ev = json.loads(ligne)
+            if not isinstance(ev, dict):
+                raise EnvoiIncertain("Retour du client illisible.")
+            if ev.get("event") == "step_update":
+                su = ev.get("step_update")
+                if isinstance(su, dict) and su.get("step_type") == "agent_response":
+                    delta = su.get("text_delta")
+                    if isinstance(delta, str) and delta:
+                        morceaux.append(delta)
+                        if sur_delta is not None:
+                            try:
+                                sur_delta(delta)
+                            except Exception:
+                                pass
+            elif ev.get("event") == "result":
+                res = ev.get("result")
+                if not isinstance(res, dict) or res.get("error") or res.get("status") in (
+                        "ERROR", "CANCELLED", "CANCELED", "FAILED"):
+                    raise EnvoiIncertain("Le client a interrompu la demande.")
+                texte = res.get("response") or "".join(morceaux)
+                if not isinstance(texte, str) or not texte.strip():
+                    raise EnvoiIncertain("Le client n’a rendu aucun texte.")
+                return texte.strip()
 
     def prier(
         self,
@@ -750,16 +796,18 @@ class ModeleCLI:
         try:
             code, sortie, erreur = runner(appel, self.timeout)
         except subprocess.TimeoutExpired:
-            raise ModeleError(f"{self.commande[0]} n'a pas rendu de réponse en {self.timeout} s")
+            raise EnvoiIncertain(f"{self.commande[0]} n'a pas rendu de réponse en {self.timeout} s")
         except OSError as exc:
-            raise ModeleError(f"{self.commande[0]} introuvable : {exc}")
+            if isinstance(exc, (FileNotFoundError, PermissionError)):
+                raise ModeleError(f"{self.commande[0]} indisponible : {exc}") from exc
+            raise EnvoiIncertain("Communication interrompue avec le client.") from exc
         if code != 0:
-            raise ModeleError(
+            raise EnvoiIncertain(
                 f"{self.commande[0]} a rendu le code {code} : {erreur.strip()[:200]}"
             )
         texte = sortie.strip()
         if not texte:
-            raise ModeleError("le client n'a rendu aucun texte")
+            raise EnvoiIncertain("le client n'a rendu aucun texte")
         return texte
 
 
@@ -877,6 +925,7 @@ class RapportBoucle:
     outil_appele: bool = False
     avis: Optional[str] = None  # explication publique, distincte du diagnostic technique
     historique_incomplet: bool = False
+    envoi_incertain: bool = False
 
 
 @dataclass
@@ -1188,9 +1237,23 @@ class BoucleAgent:
         self._fil: list[dict] = []
         self._historique_session = _HistoriqueSession()
         self._verrou_fil = threading.Lock()
+        self._envois_incertains: set[str] = set()
         self._en_cours = 0
         self._recharger_fil = False
         self.LIMITE_FIL: int = 24  # douze échanges, user puis assistant
+
+    def envois_incertains(self) -> set[str]:
+        with self._verrou_fil:
+            return self._envois_incertains.copy()
+
+    def restaurer_envois(self, empreintes: list[str]) -> None:
+        """Les doutes sont propres au salon et indépendants de son fil court."""
+        with self._verrou_fil:
+            self._envois_incertains = {v for v in empreintes if isinstance(v, str)}
+
+    def suspendre_envoi(self, texte: str) -> None:
+        with self._verrou_fil:
+            self._envois_incertains.add(empreinte_demande(texte))
 
     @property
     def _tache_courante(self) -> Optional[str]:
@@ -1339,7 +1402,8 @@ class BoucleAgent:
 
     def tourner(self, tache: str, *, ephemere: bool = False,
                 conserver_demande: bool = False, rang_demande: Optional[int] = None,
-                precedentes: Optional[dict[int, str]] = None) -> RapportBoucle:
+                precedentes: Optional[dict[int, str]] = None,
+                operation: Optional[str] = None) -> RapportBoucle:
         """Faire tourner la boucle sur une tâche, jusqu'à FIN ou à l'échec.
 
         Quand `ephemere=True` (ex. `/btw`), la boucle lit le fil principal en
@@ -1368,7 +1432,16 @@ class BoucleAgent:
             execution.rang = rang_demande
         jeton = self._execution.set(execution)
         try:
-            return self._tourner(execution, ephemere, precedentes or {})
+            saisie = operation if operation is not None else tache
+            if empreinte_demande(saisie) in self.envois_incertains():
+                rapport = self._rapport(False, None, 0, echec=AVIS_DOUBLON)
+                rapport.avis = AVIS_DOUBLON
+                rapport.envoi_incertain = True
+                return rapport
+            rapport = self._tourner(execution, ephemere, precedentes or {})
+            if rapport.envoi_incertain:
+                self.suspendre_envoi(saisie)
+            return rapport
         finally:
             self._execution.reset(jeton)
 
@@ -1479,6 +1552,12 @@ class BoucleAgent:
                 self._journaler(f"[tour {tour}] demande au modèle")
                 try:
                     reponse = self._prier_modele(messages, isole=appel_isole)
+                except EnvoiIncertain:
+                    self._journaler(f"[tour {tour}] {AVIS_DOUBLON}")
+                    rapport = self._echouer(tour, AVIS_DOUBLON, "gevurah")
+                    rapport.avis = AVIS_DOUBLON
+                    rapport.envoi_incertain = True
+                    return rapport
                 except ModeleError as exc:
                     self._journaler(f"[tour {tour}] échec : {exc}")
                     return self._echouer(tour, str(exc), "gevurah")

@@ -12,7 +12,7 @@ from unittest.mock import call, patch
 import commandes
 import config
 from noyau import HarnaisKabbalistique, Inscription
-from runtime import BoucleAgent, ModeleSimule, Outils
+from runtime import BoucleAgent, ModeleAPI, ModeleSimule, Outils
 from ui import TEXTUAL, GolemConversation
 
 if TYPE_CHECKING or TEXTUAL:
@@ -293,6 +293,82 @@ class TestSalon(unittest.IsolatedAsyncioTestCase):
             self.refus(0, "effet|déjà agi")
             self.saisir("/copy")
             self.copie.assert_called_once_with("a")
+
+    async def test_remise_unique_en_cas_de_panne_et_apres_reprise(self):
+        depots = []
+
+        def envoyer(url, entetes, corps):
+            depots.append(corps["messages"][-1]["content"])
+            if len(depots) == 1:
+                raise TimeoutError("lecture interrompue")
+            return {"choices": [{"message": {"content": "FIN: reçu"}}]}
+
+        async with self.discussion():
+            self.boucle.modele = ModeleAPI(model="m", transport=envoyer)
+            self.saisir("Opération X")
+            self.assertIn("doublon", str(self.app._historique_salon[-1]))
+            self.saisir("/retry", "/compress", "/new", "/resume " + self.sid)
+            await self.palette("retry")
+            self.saisir("/fast on", "Opération X", "/relancer", "/queue add Opération X")
+            self.assertEqual(["Opération X"], depots)
+            self.saisir("Autre demande")
+            self.assertEqual(2, len(depots))
+            self.assertTrue(depots[-1].endswith("Autre demande"))
+            self.saisir("/copy")
+            self.copie.assert_called_once_with("reçu")
+            self.saisir("/new", "Opération X")
+            self.assertEqual(3, len(depots))
+            self.saisir("/resume " + self.sid, "Opération X")
+            self.assertEqual(3, len(depots))
+
+    async def test_remise_unique_un_doublon_ne_bloque_pas_la_file(self):
+        async with self.discussion("FIN: oui", "FIN: suite"):
+            self.boucle.suspendre_envoi("Incertain")
+            self.app._file_attente.extend(["Incertain", "Incertain", "Libre"])
+            self.saisir("Initiale")
+            self.reception(1, "Initiale", "oui", "Libre")
+            self.assertFalse(self.app._file_attente)
+
+    async def test_remise_unique_sauvegarde_impossible_avant_le_premier_depart(self):
+        async with self.discussion("FIN: reçu"):
+            with patch.object(config, "sauvegarder_session", side_effect=OSError("test")):
+                self.saisir("Premier message")
+                self.refus(0, "sauvegard")
+            self.saisir("/retry")
+            self.reception(0, "Premier message")
+
+    async def test_remise_unique_la_sauvegarde_precede_meme_une_relance(self):
+        captures = []
+        async with self.discussion("FIN: oui"):
+            self.saisir("Commande")
+            sid = self.sid
+
+            def relever(url, entetes, corps):
+                captures.append((self.data / "sessions" / (sid + ".json")).read_bytes())
+                return {"choices": [{"message": {"content": "FIN: reçu"}}]}
+
+            self.boucle.modele = ModeleAPI(model="m", transport=relever)
+            self.saisir("/retry")
+            self.assertEqual(1, len(captures))
+            self.saisir("/retry")
+            self.assertEqual(2, len(captures))
+        async with self.discussion("FIN: autre"):
+            sessions = self.data / "sessions"
+            sessions.mkdir(exist_ok=True)
+            (sessions / (sid + ".json")).write_bytes(captures[0])
+            self.saisir("/resume " + sid, "/retry", "Commande", "/undo", "Commande")
+            self.refus(0, "doublon")
+            self.saisir("Indépendante")
+            self.assertEqual(1, len(self.modele.prieres))
+
+    async def test_remise_unique_si_sauvegarde_impossible_aucune_relance(self):
+        async with self.discussion("FIN: oui", "FIN: réponse"):
+            self.saisir("Message initial")
+            with patch.object(config, "sauvegarder_session", side_effect=OSError("test")):
+                self.saisir("/retry")
+                self.refus(1, "sauvegard|enregistr")
+            self.saisir("/retry")
+            self.reception(1, "Message initial", "oui", "Message initial")
 
     async def test_reponse_annexe_apres_reprise_et_relance_par_palette(self):
         async with self.discussion("FIN: a", "FIN: x", "FIN: suite"):
