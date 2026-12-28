@@ -8,8 +8,10 @@ piloté (run_test) vérifie la conversation complète quand Textual est là.
 
 from __future__ import annotations
 
+from importlib.util import find_spec
 import tempfile
 import unittest
+from typing import TYPE_CHECKING, TypeVar
 from pathlib import Path
 
 from runtime import BoucleAgent, ModeleSimule
@@ -26,6 +28,11 @@ from ui import (
     mesurer_contexte,
     texte_rapport,
 )
+
+
+if TYPE_CHECKING or TEXTUAL:
+    from textual.binding import Binding
+    from textual.widgets import Input, TextArea
 
 
 class TestLangageCourant(unittest.TestCase):
@@ -50,17 +57,23 @@ class TestAnalyseDuJournal(unittest.TestCase):
 
     def test_la_reflexion_est_reconnue(self):
         carte = analyser_journal("[tour 1] demande au modèle")
+        if carte is None:
+            self.fail("Ligne du journal non reconnue.")
         self.assertEqual(carte["type"], "reflexion")
         self.assertEqual(carte["tour"], 1)
 
     def test_un_appel_do_utilise_le_langage_courant(self):
         carte = analyser_journal("[tour 2] outil ecrire : écrit 107 octets")
+        if carte is None:
+            self.fail("Ligne du journal non reconnue.")
         self.assertEqual(carte["type"], "outil")
         self.assertEqual(carte["vase"], "écriture")
         self.assertIn("écrit 107 octets", carte["resultat"])
 
     def test_le_debordement_absorbe_devient_une_note_discrete(self):
         carte = analyser_journal("[tour 3] contexte étendu : place trouvée")
+        if carte is None:
+            self.fail("Ligne du journal non reconnue.")
         self.assertEqual(carte["type"], "note")
 
 
@@ -114,6 +127,7 @@ class TestInterfaceVersion4(unittest.TestCase):
         self.assertEqual(calculer_pourcentage_contexte(fausse_boucle, inclure_observations=False), 50)
         self.assertEqual(calculer_pourcentage_contexte(fausse_boucle, inclure_observations=True), 70)
 
+    @unittest.skipUnless(find_spec("rich") is not None, "Rich requis pour afficher le panneau")
     def test_carte_outils_groupee_et_diff(self):
         palette = PALETTES["sombre"]
         ligne = formater_ligne_action("écriture", "ui.py\n- ancien\n+ nouveau", palette)
@@ -209,9 +223,17 @@ class TestMiseAJourPlugAndPlay(unittest.TestCase):
         self.assertIn("interdit", msg)
 
 
+_Ecran = TypeVar("_Ecran")
+
+
 @unittest.skipUnless(TEXTUAL, "Textual absent : l'écran n'est pas testé")
 class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
     """La conversation réelle, pilotée : envoyer, voir la carte d'outils, la réponse et le thème."""
+
+    def _verifier_ecran(self, ecran: object, attendu: type[_Ecran]) -> _Ecran:
+        if not isinstance(ecran, attendu):
+            self.fail(f"Écran attendu {attendu.__name__}, reçu {type(ecran).__name__}")
+        return ecran
 
     async def test_discuter_affiche_la_reponse_puis_persiste(self):
         from golem import HarnaisKabbalistique, Inscription  # via golem.py
@@ -233,7 +255,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
         app = GolemConversation(boucle, harnais,
                                 dossier / "etat.json", "simulé")
         async with app.run_test() as pilot:
-            app.query_one("#saisie").load_text("Bonjour ?")
+            app.query_one("#saisie", TextArea).load_text("Bonjour ?")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
@@ -271,7 +293,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
                                 dossier / "etat.json", "gemini-4-neon-high")
         boucle._journal = app._journal
         async with app.run_test(size=(120, 36)) as pilot:
-            app.query_one("#saisie").load_text("Crée note.txt")
+            app.query_one("#saisie", TextArea).load_text("Crée note.txt")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
@@ -347,7 +369,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             boucle, harnais, dossier / "etat.json", "simulé", sur_update=fausse_maj
         )
         async with app.run_test(size=(110, 32)) as pilot:
-            app.query_one("#saisie").load_text("golem update")
+            app.query_one("#saisie", TextArea).load_text("golem update")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause(0.1)
@@ -413,7 +435,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
         )
         app = GolemConversation(boucle, harnais, dossier / "etat.json", "simulé")
         self.assertTrue(app.ALLOW_SELECT)
-        self.assertIn("copier", [b.action for b in app.BINDINGS])
+        self.assertIn("copier", [b.action for b in app.BINDINGS if isinstance(b, Binding)])
         self.assertTrue(callable(app.on_mouse_up))
         async with app.run_test(size=(100, 30)) as pilot:
             # Sans sélection, rien n’est annoncé.
@@ -451,7 +473,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(110, 34)) as pilot:
             # 1. /help, /status, /tools, /memory, /context, /compress
             for cmd in ("/help", "/status", "/tools", "/memory", "/context", "/compress", "/timestamps"):
-                app.query_one("#saisie").load_text(cmd)
+                app.query_one("#saisie", TextArea).load_text(cmd)
                 await pilot.pause()
                 app.action_envoyer()
                 await pilot.pause()
@@ -465,46 +487,46 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(app._horodatage)
 
             # 2. Message réel + /history + /save + /retry + /undo
-            app.query_one("#saisie").load_text("Salut !")
+            app.query_one("#saisie", TextArea).load_text("Salut !")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause(0.1)
             self.assertIn("Première réponse.", self._salon(app))
 
-            app.query_one("#saisie").load_text("/save conv.md")
+            app.query_one("#saisie", TextArea).load_text("/save conv.md")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
             self.assertTrue((dossier / "conv.md").is_file())
             self.assertIn("Première réponse.", (dossier / "conv.md").read_text(encoding="utf-8"))
 
-            app.query_one("#saisie").load_text("/retry")
+            app.query_one("#saisie", TextArea).load_text("/retry")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause(0.1)
             self.assertIn("Réponse relancée.", self._salon(app))
 
-            app.query_one("#saisie").load_text("/undo")
+            app.query_one("#saisie", TextArea).load_text("/undo")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
-            self.assertEqual(app.query_one("#saisie").text, "Salut !")
+            self.assertEqual(app.query_one("#saisie", TextArea).text, "Salut !")
 
             # 3. /modele bascule à chaud sur simulé + /theme clair + commande inconnue
-            app.query_one("#saisie").load_text("/modele simule")
+            app.query_one("#saisie", TextArea).load_text("/modele simule")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
             self.assertEqual(app.fournisseur_id, "simule")
             self.assertEqual(app.modele_nom, "simulé")
 
-            app.query_one("#saisie").load_text("/theme clair")
+            app.query_one("#saisie", TextArea).load_text("/theme clair")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
             self.assertTrue(app.screen.has_class("theme-clair"))
 
-            app.query_one("#saisie").load_text("/modle")
+            app.query_one("#saisie", TextArea).load_text("/modle")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
@@ -538,12 +560,11 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
             async with app.run_test(size=(116, 38)) as pilot:
                 # 1. `/modele` sans argument ouvre la modale interactive
-                app.query_one("#saisie").load_text("/modele")
+                app.query_one("#saisie", TextArea).load_text("/modele")
                 await pilot.pause()
                 app.action_envoyer()
                 await pilot.pause()
-                self.assertIsInstance(app.screen, SelecteurModele)
-                modale = app.screen
+                modale = self._verifier_ecran(app.screen, SelecteurModele)
 
                 # Étape 1 -> choisir Anthropic
                 modale._valider_etape_1("anthropic")
@@ -557,13 +578,13 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(modale.query_one("#erreur-modele").styles.display, "block")
 
                 # Étape 2 -> saisir la clé API et continuer
-                modale.query_one("#champ-cle").value = "sk-ant-test-123"
+                modale.query_one("#champ-cle", Input).value = "sk-ant-test-123"
                 modale._valider_etape_2()
                 await pilot.pause()
                 self.assertEqual(modale._etape, 3)
 
                 # Étape 3 -> filtrer et choisir un modèle personnalisé
-                modale.query_one("#filtre-modele").value = "claude-sonnet-4-20250514"
+                modale.query_one("#filtre-modele", Input).value = "claude-sonnet-4-20250514"
                 await pilot.pause()
                 modale._valider_etape_3()
                 await pilot.pause()
@@ -591,7 +612,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cfg["effort"], "medium")
 
                 # 2. `/effort low` change l'effort à chaud et met à jour config.json
-                app.query_one("#saisie").load_text("/effort low")
+                app.query_one("#saisie", TextArea).load_text("/effort low")
                 await pilot.pause()
                 app.action_envoyer()
                 await pilot.pause()
@@ -600,14 +621,14 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cfg2["effort"], "low")
 
                 # 3. `/config` ouvre la modale, Entrée avance au clavier (pas interceptée par le salon), puis Échap annule
-                app.query_one("#saisie").load_text("/config")
+                app.query_one("#saisie", TextArea).load_text("/config")
                 await pilot.pause()
                 app.action_envoyer()
                 await pilot.pause()
                 self.assertIsInstance(app.screen, SelecteurModele)
                 await pilot.press("enter")
                 await pilot.pause()
-                self.assertEqual(app.screen._etape, 2)
+                self.assertEqual(self._verifier_ecran(app.screen, SelecteurModele)._etape, 2)
                 await pilot.press("escape")
                 await pilot.pause()
                 self.assertNotIsInstance(app.screen, SelecteurModele)
@@ -634,17 +655,17 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
         )
         async with app.run_test(size=(120, 38)) as pilot:
             # 1. /effort (ou /reasoning) sans argument ouvre le sélecteur interactif d'effort
-            app.query_one("#saisie").load_text("/effort")
+            app.query_one("#saisie", TextArea).load_text("/effort")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
-            self.assertIsInstance(app.screen, SelecteurEffort)
-            app.screen._valider("high")
+            choix = self._verifier_ecran(app.screen, SelecteurEffort)
+            choix._valider("high")
             await pilot.pause()
             self.assertEqual(app.effort, "high")
 
             # 2. /reasoning low marche en ligne directe
-            app.query_one("#saisie").load_text("/reasoning low")
+            app.query_one("#saisie", TextArea).load_text("/reasoning low")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
@@ -653,10 +674,10 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             # 3. Palette de commandes (Ctrl+P / /palette) filtre et lance une commande
             app.action_palette()
             await pilot.pause()
-            self.assertIsInstance(app.screen, PaletteCommandes)
-            app.screen.query_one("#filtre-palette").value = "debug"
+            palette = self._verifier_ecran(app.screen, PaletteCommandes)
+            palette.query_one("#filtre-palette", Input).value = "debug"
             await pilot.pause()
-            app.screen._valider("debug")
+            palette._valider("debug")
             await pilot.pause()
             self.assertNotIsInstance(app.screen, PaletteCommandes)
             self.assertIn("Diagnostic Golem", self._salon(app))
@@ -674,7 +695,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
                 "/reload",
                 "/config show",
             ):
-                app.query_one("#saisie").load_text(cmd)
+                app.query_one("#saisie", TextArea).load_text(cmd)
                 await pilot.pause()
                 app.action_envoyer()
                 await pilot.pause()
@@ -699,7 +720,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
                 "/profile",
                 "/help effort",
             ):
-                app.query_one("#saisie").load_text(cmd)
+                app.query_one("#saisie", TextArea).load_text(cmd)
                 await pilot.pause()
                 app.action_envoyer()
                 await pilot.pause()
@@ -711,7 +732,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((dossier / "skills" / "mon-skill" / "SKILL.md").is_file())
 
             # 6. Sessions (/title, /branch, /new, /resume), exports (/save json & html), /backup
-            app.query_one("#saisie").load_text("Bonjour test")
+            app.query_one("#saisie", TextArea).load_text("Bonjour test")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause(0.1)
@@ -728,7 +749,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
                 "/resume 1",
                 "/redraw",
             ):
-                app.query_one("#saisie").load_text(cmd)
+                app.query_one("#saisie", TextArea).load_text(cmd)
                 await pilot.pause()
                 app.action_envoyer()
                 await pilot.pause()
@@ -768,7 +789,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
         app = GolemConversation(boucle, harnais, dossier / "etat.json", "espion")
         async with app.run_test(size=(110, 34)) as pilot:
             # 1. Fil vide : /compress ne prétend pas avoir compacté
-            app.query_one("#saisie").load_text("/compress")
+            app.query_one("#saisie", TextArea).load_text("/compress")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
@@ -777,14 +798,14 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
 
             # 2. Trois échanges remplissent _fil (6 messages)
             for msg in ("SECRET-UN " + "x" * 120, "SECRET-DEUX " + "y" * 120, "GARDE-TROIS"):
-                app.query_one("#saisie").load_text(msg)
+                app.query_one("#saisie", TextArea).load_text(msg)
                 await pilot.pause()
                 app.action_envoyer()
                 await pilot.pause(0.05)
             self.assertEqual(len(boucle._fil), 6)
 
             # 3. /context mentionne le fil et le total du prochain appel
-            app.query_one("#saisie").load_text("/context")
+            app.query_one("#saisie", TextArea).load_text("/context")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
@@ -793,7 +814,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Total envoyé au prochain appel", salon)
 
             # 4. /compress --preview n'altère pas _fil
-            app.query_one("#saisie").load_text("/compress 1 --preview")
+            app.query_one("#saisie", TextArea).load_text("/compress 1 --preview")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
@@ -801,7 +822,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             self.assertIn("aperçu : fil réduit de 6 → 2", self._salon(app))
 
             # 5. /compress 1 réduit réellement _fil à 2 messages et réinitialise le modèle
-            app.query_one("#saisie").load_text("/compress 1")
+            app.query_one("#saisie", TextArea).load_text("/compress 1")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
@@ -811,7 +832,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             self.assertIn("266 caractères libérés pour le prochain appel", salon_plat)
 
             # 6. Le tour suivant ne reçoit plus SECRET-UN ni SECRET-DEUX
-            app.query_one("#saisie").load_text("Suite après compaction")
+            app.query_one("#saisie", TextArea).load_text("Suite après compaction")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause(0.05)
@@ -823,7 +844,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             # 7. Observations seules sans réduction du fil : message honnête sans faux succès
             boucle._observations = ["o1", "o2", "o3", "o4", "o5"]
             reconst_avant = modele.reconstructions
-            app.query_one("#saisie").load_text("/compress 3")
+            app.query_one("#saisie", TextArea).load_text("/compress 3")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
@@ -832,7 +853,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             self.assertIn("fil de conversation inchangé", " ".join(self._salon(app).split()))
 
             # 8. /compress 0 vide le fil et les observations
-            app.query_one("#saisie").load_text("/compress 0")
+            app.query_one("#saisie", TextArea).load_text("/compress 0")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
@@ -892,13 +913,13 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
         app = GolemConversation(boucle, harnais, dossier / "etat.json", "espion")
         async with app.run_test(size=(110, 34)) as pilot:
             # Session Alpha : 2 échanges
-            app.query_one("#saisie").load_text("/title Session Alpha")
+            app.query_one("#saisie", TextArea).load_text("/title Session Alpha")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
 
             for txt in ("FAIT-ALPHA-1", "CONSIGNE-PERIMEE-ALPHA-2"):
-                app.query_one("#saisie").load_text(txt)
+                app.query_one("#saisie", TextArea).load_text(txt)
                 await pilot.pause()
                 app.action_envoyer()
                 await pilot.pause(0.05)
@@ -907,7 +928,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             # /btw utilise prier_isole sans toucher ni à _fil ni à prier()
             fil_avant_btw = list(boucle._fil)
             nb_appels_avant = len(modele.appels)
-            app.query_one("#saisie").load_text("/btw Question annexe secrète")
+            app.query_one("#saisie", TextArea).load_text("/btw Question annexe secrète")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause(0.05)
@@ -918,7 +939,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
 
             # /undo annule CONSIGNE-PERIMEE-ALPHA-2 dans _fil et réinitialise le modèle
             reconst_avant = modele.reconstructions
-            app.query_one("#saisie").load_text("/undo")
+            app.query_one("#saisie", TextArea).load_text("/undo")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
@@ -929,7 +950,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Réponse annexe éphémère", fil_txt)
 
             # L'appel suivant ne reçoit plus la consigne annulée
-            app.query_one("#saisie").load_text("Nouveau tour Alpha")
+            app.query_one("#saisie", TextArea).load_text("Nouveau tour Alpha")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause(0.05)
@@ -939,14 +960,14 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
 
             # /new sauvegarde Alpha, vide _fil et isole totalement la session Beta
             reconst_avant = modele.reconstructions
-            app.query_one("#saisie").load_text("/new Session Beta")
+            app.query_one("#saisie", TextArea).load_text("/new Session Beta")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
             self.assertEqual(boucle._fil, [])
             self.assertEqual(modele.reconstructions, reconst_avant + 1)
 
-            app.query_one("#saisie").load_text("FAIT-BETA-UNIQUE")
+            app.query_one("#saisie", TextArea).load_text("FAIT-BETA-UNIQUE")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause(0.05)
@@ -956,7 +977,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
 
             # /resume Session Alpha recharge le fil d'Alpha sans fuite de Beta
             reconst_avant = modele.reconstructions
-            app.query_one("#saisie").load_text("/resume Session Alpha")
+            app.query_one("#saisie", TextArea).load_text("/resume Session Alpha")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
@@ -965,7 +986,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
             self.assertIn("FAIT-ALPHA-1", fil_alpha)
             self.assertNotIn("FAIT-BETA-UNIQUE", fil_alpha)
 
-            app.query_one("#saisie").load_text("Suite sur Alpha")
+            app.query_one("#saisie", TextArea).load_text("Suite sur Alpha")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause(0.05)
@@ -975,7 +996,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
 
             # /rewind 1 vide _fil et réinitialise le modèle
             reconst_avant = modele.reconstructions
-            app.query_one("#saisie").load_text("/rewind 1")
+            app.query_one("#saisie", TextArea).load_text("/rewind 1")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
@@ -1031,7 +1052,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
         app = GolemConversation(boucle, harnais, dossier / "etat.json", "espion")
         async with app.run_test(size=(110, 34)) as pilot:
             # 1. /resume reconstruit _fil depuis historique (sans résidu ni éphémère) et ferme le modèle
-            app.query_one("#saisie").load_text("/resume ancienne")
+            app.query_one("#saisie", TextArea).load_text("/resume ancienne")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
@@ -1043,7 +1064,7 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
 
             # 2. /btw sur session persistante sans prier_isole échoue proprement sans appeler prier() ni muter _fil
             fil_avant = list(boucle._fil)
-            app.query_one("#saisie").load_text("/btw Test refus isolation")
+            app.query_one("#saisie", TextArea).load_text("/btw Test refus isolation")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause(0.05)

@@ -383,9 +383,8 @@ def _ouvrir_conversation(
     d'outils, barre d'état, thèmes. Sans Textual, le REPL sobre
     reprend la main : rien n'est perdu, personne n'est bloqué.
     """
-    try:
-        from ui import discuter_tui
-    except ImportError:
+    from ui import TEXTUAL, discuter_tui
+    if not TEXTUAL:
         return _discuter(boucle, harnais, chemin_etat, sur_update=sur_update)
     return discuter_tui(
         boucle,

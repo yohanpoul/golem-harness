@@ -32,7 +32,7 @@ from typing import Any, Optional
 
 import config as _config
 import providers
-from runtime import VERSION, ModeleAPI, ModeleCLI, ModeleError, ModeleSimule
+from runtime import VERSION, Modele, ModeleAPI, ModeleCLI, ModeleError, ModeleSimule
 
 EFFORTS_VALIDES: tuple[str, ...] = (
     "",
@@ -324,7 +324,7 @@ def construire_nouveau_modele(
     base_url: str = "",
     cle_api: str = "",
     dossier_data: Optional[Path] = None,
-) -> tuple[object, str, str]:
+) -> tuple[Modele, str, str]:
     """Construit un nouveau modèle à chaud depuis `/modele` ou l'assistant interactif.
 
     Retourne `(objet_modele, nom_modele, id_fournisseur)`.

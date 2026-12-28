@@ -31,7 +31,10 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterator, Optional
+
+if TYPE_CHECKING:
+    from textual.binding import BindingType
 
 try:
     from textual.app import App, ComposeResult
@@ -43,6 +46,9 @@ try:
 
     TEXTUAL = True
 except ImportError:  # pas de Textual : le REPL sobre prend le relais
+    if TYPE_CHECKING:
+        raise
+    App = object
     TEXTUAL = False
 
 from runtime import AVIS_DOUBLON, BoucleAgent, ModeleError, empreinte_demande
@@ -1262,6 +1268,15 @@ if TEXTUAL:
 
 
 
+def _fermer_modele(modele: object) -> None:
+    fermer = getattr(modele, "fermer", None)
+    if callable(fermer):
+        try:
+            fermer()
+        except Exception:
+            pass
+
+
 def discuter_tui(
     boucle: BoucleAgent,
     harnais,
@@ -1288,11 +1303,7 @@ def discuter_tui(
     boucle._journal = app._journal
     boucle._sur_delta = app._sur_delta
     app.run()
-    if hasattr(boucle.modele, "fermer"):
-        try:
-            boucle.modele.fermer()
-        except Exception:
-            pass
+    _fermer_modele(boucle.modele)
     if app._relancer_apres_sortie:
         os.execv(sys.executable, [sys.executable, *sys.argv])
     return 0
@@ -1306,14 +1317,14 @@ class GolemConversation(App):
     # harnais Textual ; ce qui est copié au relâchement est son effet.
     ALLOW_SELECT = True
 
-    BINDINGS = [
+    BINDINGS: ClassVar[list[BindingType]] = [
         Binding("enter", "envoyer", "Envoyer", priority=True),
         Binding("ctrl+j", "saut_de_ligne", "Nouvelle ligne", priority=True),
         Binding("ctrl+p", "palette", "Commandes", priority=True),
         Binding("ctrl+t", "theme", "Thème clair/sombre", priority=True),
         Binding("ctrl+q", "quitter", "Quitter", priority=True),
         Binding("ctrl+c", "copier", "Copier", priority=True),
-    ]
+    ] if TEXTUAL else []
 
     def __init__(
         self,
@@ -1415,15 +1426,15 @@ class GolemConversation(App):
         if not self._statusbar_visible:
             self._appliquer_statusbar()
         self._maj_chrome()
-        if not self.is_headless and hasattr(self.boucle.modele, "prechauffer"):
-            self.run_worker(self.boucle.modele.prechauffer, thread=True)
+        self._prechauffer()
+
+    def _prechauffer(self) -> None:
+        prechauffer = getattr(self.boucle.modele, "prechauffer", None)
+        if not self.is_headless and callable(prechauffer):
+            self.run_worker(prechauffer, thread=True)
 
     def on_unmount(self) -> None:
-        if hasattr(self.boucle.modele, "fermer"):
-            try:
-                self.boucle.modele.fermer()
-            except Exception:
-                pass
+        _fermer_modele(self.boucle.modele)
 
     def _ajouter_entree(self, entree: dict) -> None:
         entree_datee = dict(entree)
@@ -1666,12 +1677,7 @@ class GolemConversation(App):
                 return
             except Exception:
                 pass
-        fermer = getattr(modele, "fermer", None)
-        if callable(fermer):
-            try:
-                fermer()
-            except Exception:
-                pass
+        _fermer_modele(modele)
 
     def _borner_positions(self) -> None:
         # La boucle et /compress ne gardent que la fin du fil.
@@ -1901,11 +1907,7 @@ class GolemConversation(App):
                 except Exception:
                     pass
                 self._worker_tour = None
-            if hasattr(self.boucle.modele, "fermer"):
-                try:
-                    self.boucle.modele.fermer()
-                except Exception:
-                    pass
+            _fermer_modele(self.boucle.modele)
             self._occupe = False
             self._masquer_flux()
             self._texte_etat("interrompu")
@@ -2617,12 +2619,7 @@ class GolemConversation(App):
             self.query_one("#saisie", TextArea).focus()
             return
 
-        ancien = self.boucle.modele
-        if hasattr(ancien, "fermer"):
-            try:
-                ancien.fermer()
-            except Exception:
-                pass
+        _fermer_modele(self.boucle.modele)
 
         self.boucle.modele = nouveau_modele
         self.modele_nom = nom_m
@@ -2638,8 +2635,7 @@ class GolemConversation(App):
             base_url=base_url,
         )
 
-        if not self.is_headless and hasattr(nouveau_modele, "prechauffer"):
-            self.run_worker(nouveau_modele.prechauffer, thread=True)
+        self._prechauffer()
 
         self._maj_chrome()
         details = [f"{nom_m} ({fourn_id})"]
@@ -2679,6 +2675,8 @@ class GolemConversation(App):
 
     def _executer_update_worker(self) -> None:
         try:
+            if self._sur_update is None:
+                raise RuntimeError("Mise à jour indisponible.")
             ok, message = self._sur_update()
         except Exception as exc:
             self._emettre(self._clore_mise_a_jour, False, str(exc))

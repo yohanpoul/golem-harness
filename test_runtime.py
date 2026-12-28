@@ -245,6 +245,7 @@ class TestBoucleAgent(unittest.TestCase):
         boucle.tourner("ancien")
         boucle.tourner("A")
         boucle.tourner("C")
+        assert isinstance(boucle.modele, ModeleSimule)
         self.assertEqual([m["content"] for m in boucle.modele.prieres[-1][1:]],
                          ["B", "b", "A", "a", "C"])
         self.assertEqual([m["content"] for m in boucle._fil], ["A", "a", "C", "c"])
@@ -386,6 +387,7 @@ class TestBoucleAgent(unittest.TestCase):
             "FIN: clos après l'outil inconnu",
         ])
         rapport = boucle.tourner("Liste puis clos.")
+        assert isinstance(boucle.modele, ModeleSimule)
         seconde = " ".join(str(m.get("content", "")) for m in boucle.modele.prieres[1])
         self.assertIn("outil inconnu", seconde)
         self.assertTrue(rapport.termine)
@@ -402,6 +404,7 @@ class TestBoucleAgent(unittest.TestCase):
         self.assertTrue(rapport.termine)
         self.assertFalse((self.dossier / "note.txt").exists())  # refusé, donc non écrit
         # La seconde prière porte l'observation du refus.
+        assert isinstance(boucle.modele, ModeleSimule)
         seconde = boucle.modele.prieres[1]
         texte = " ".join(str(m.get("content", "")) for m in seconde)
         self.assertIn("permission refusée", texte)
@@ -566,7 +569,8 @@ class TestOrchestrationDansLaBoucle(unittest.TestCase):
         boucle = self._boucle(harnais, ["FIN: clos"])
         rapport = boucle.tourner("Clos.")
         orch = rapport.orchestration
-        self.assertIsNotNone(orch)
+        if orch is None:
+            self.fail("Le rapport doit décrire la configuration.")
         self.assertIn(orch["mochin_zeir_anpin"], ("katnut", "transitional", "gadlut"))
         self.assertIn(orch["zivvug"], ("actif", "partiel", "bloque"))
         self.assertEqual(
@@ -594,7 +598,8 @@ class TestOrchestrationDansLaBoucle(unittest.TestCase):
         boucle = self._boucle(harnais, ["FIN: clos"], seuil_debordement=5)
         rapport = boucle.tourner("Clos.")
         self.assertTrue(rapport.debordement)
-        self.assertIsNotNone(rapport.orchestration)
+        if rapport.orchestration is None:
+            self.fail("La configuration doit rester disponible après un débordement.")
         self.assertIn(rapport.orchestration["mochin_zeir_anpin"],
                       ("katnut", "transitional", "gadlut"))
 
@@ -626,7 +631,8 @@ class TestEtat(unittest.TestCase):
         self.assertTrue(self.chemin.is_file())
 
         etat = EtatAgent.charger(self.chemin)
-        self.assertIsNotNone(etat)
+        if etat is None:
+            self.fail("État sauvegardé introuvable.")
         self.assertEqual(etat.version, VERSION)
         self.assertEqual(etat.ame, "NESHAMAH")
         self.assertEqual(len(etat.tikkuns), 2)
@@ -643,7 +649,10 @@ class TestEtat(unittest.TestCase):
         montée en être qui survit aux sessions."""
         harnais = self._harnais_vivant()
         etat_du_harnais(harnais).sauvegarder(self.chemin)
-        restaure = restaurer_harnais(EtatAgent.charger(self.chemin))
+        etat = EtatAgent.charger(self.chemin)
+        if etat is None:
+            self.fail("État sauvegardé introuvable.")
+        restaure = restaurer_harnais(etat)
         rapport = restaure.rapport()
         self.assertEqual(rapport.ame, "NESHAMAH")
         self.assertEqual(rapport.tikkuns, 2)
@@ -659,7 +668,10 @@ class TestEtat(unittest.TestCase):
         harnais = self._harnais_vivant()
         harnais.golem.desactiver()
         etat_du_harnais(harnais).sauvegarder(self.chemin)
-        restaure = restaurer_harnais(EtatAgent.charger(self.chemin))
+        etat = EtatAgent.charger(self.chemin)
+        if etat is None:
+            self.fail("État sauvegardé introuvable.")
+        restaure = restaurer_harnais(etat)
         self.assertEqual(restaure.golem.statut, StatutGolem.RETOUR)
         self.assertEqual(restaure.golem.lettre(), "מת")
 
@@ -724,7 +736,7 @@ class TestCLI(unittest.TestCase):
                 principal([])
 
 
-class FauxRunner(unittest.TestCase):
+class FauxRunner:
     """Un runner qui retient l'appel au lieu de lancer le client."""
 
     def __init__(self, code=0, sortie="réndu", erreur="", lev=None):
@@ -1183,6 +1195,8 @@ class TestCapteur(unittest.TestCase):
         harnais.kavanah = "épure de la mission"  # sans kavanah, pas de tikkun
         rapport = boucle.tourner("Délègue puis clos en disant qu'il a écrit fantome.txt.")
         self.assertFalse(rapport.termine)
+        if rapport.echec is None:
+            self.fail("Le rapport doit préciser la cause de l’échec.")
         self.assertIn("capteur", rapport.echec)
         self.assertIn("fantome.txt", rapport.echec)
         historique = harnais.maturation.historique()

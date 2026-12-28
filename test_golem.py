@@ -23,6 +23,7 @@ from golem import (
     INDEX_MEMOIRE,
     LIVRE_ENTETE,
     _discuter,
+    _ouvrir_conversation,
     _inventaire,
     installer,
 )
@@ -39,6 +40,16 @@ class TestChat(unittest.TestCase):
     le golem. Un message par tour de la boucle, l'état persisté entre les
     messages, `quit` pour sortir."""
 
+    def test_sans_textual_le_dialogue_simple_reste_disponible(self):
+        import ui
+
+        with mock.patch.object(ui, "TEXTUAL", False), mock.patch(
+            "golem._discuter", return_value=0
+        ) as discuter:
+            boucle, harnais, chemin = object(), object(), Path("etat.json")
+            self.assertEqual(_ouvrir_conversation(boucle, harnais, chemin, "m"), 0)
+            discuter.assert_called_once_with(boucle, harnais, chemin, sur_update=None)
+
     def test_le_chat_discute_puis_persiste_l_etat(self):
         with tempfile.TemporaryDirectory() as dossier:
             chemin_etat = Path(dossier) / "etat.json"
@@ -52,9 +63,9 @@ class TestChat(unittest.TestCase):
                 ModeleSimule(["FIN: bonjour, je suis le golem."]),
                 construire_outils_defaut(Path(dossier)),
             )
-            with mock.patch("builtins.input",
-                            side_effect=["Dis bonjour.", "quit"]):
-                code = _discuter(boucle, harnais, chemin_etat)
+            with mock.patch("builtins.input", side_effect=["Dis bonjour.", "quit"]), \
+                    mock.patch("ui.TEXTUAL", False):
+                code = _ouvrir_conversation(boucle, harnais, chemin_etat, "simulé")
             self.assertEqual(code, 0)
             self.assertTrue(chemin_etat.exists())
             etat = json.loads(chemin_etat.read_text(encoding="utf-8"))
