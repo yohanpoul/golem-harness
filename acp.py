@@ -95,6 +95,13 @@ class Annulation(Interruption):
     """Le client a interrompu le tour ou une confirmation en attente."""
 
 
+@dataclass
+class _Demande:
+    texte: str
+    annulation: threading.Event
+    non_transmise: bool = False
+
+
 class Session:
     """Une conversation : sa boucle, son état, ce qu'elle a déjà dit."""
 
@@ -106,7 +113,7 @@ class Session:
         self.tour = threading.local()
         self.annulation = threading.Event()
         self.verrou = threading.Lock()
-        self.actifs: dict[int, tuple[str, threading.Event]] = {}
+        self.actifs: dict[int, _Demande] = {}
         self.recus: deque[tuple[int, str]] = deque()
         self.taille = 0
         self.ecarte = 0
@@ -165,17 +172,27 @@ class Session:
                     ancien, morceau = self.recus.popleft()
                     self.taille -= len(morceau)
                     self.ecarte = max(self.ecarte, ancien)
-            self.actifs[rang] = (texte, self.annulation)
+            self.actifs[rang] = _Demande(texte, self.annulation)
 
-    def precedentes(self, rang: int) -> dict[int, str]:
-        """Inclure les demandes reçues avant le démarrage de leur fil."""
+    def precedentes(self, rang: int) -> Callable[[], dict[int, str]]:
+        """Relire les refus et les annulations au moment de composer le dialogue."""
         with self.verrou:
-            return {n: texte for n, (texte, signal) in self.actifs.items()
-                    if n < rang and not signal.is_set()}
+            demandes = [(n, d) for n, d in self.actifs.items() if n < rang]
 
-    def sortir(self, rang: int) -> None:
+        # L'ordre est figé. Aucun verrou de session sous celui du dialogue.
+        def lire():
+            return {n: d.texte for n, d in demandes if not d.non_transmise and not d.annulation.is_set()}
+
+        return lire
+
+    def sortir(self, rang: int, *, non_transmis: bool = False) -> None:
         with self.verrou:
-            self.actifs.pop(rang)
+            demande = self.actifs.pop(rang)
+            if non_transmis:
+                demande.non_transmise = True
+                # Une écriture antérieure ne doit pas transmettre à son tour
+                # un message refusé lors du contrôle avant le premier envoi.
+                self.ecarte = max(self.ecarte, rang)
             if not self.actifs:
                 self.protegees.clear()
                 self.recus.clear()
@@ -405,6 +422,7 @@ class ServeurACP:
         session.tour.annulation = annulation or session.annulation
         session.tour.rang = rang
         session.tour.appels = {}
+        non_transmis = False
         try:
             session.verifier_annulation()
             rapport = session.boucle.tourner(
@@ -418,13 +436,18 @@ class ServeurACP:
             raise
         else:
             # Un refus avant tout appel ne doit pas introduire une tâche non envoyée.
+            non_transmis = not rapport.tours and not rapport.termine
             if rapport.tours and not rapport.termine and not session.tour.annulation.is_set():
                 session.boucle.conserver_sans_reponse(rang, texte)
         finally:
-            session.sortir(rang)
+            session.sortir(rang, non_transmis=non_transmis)
         self._persister(session)
         message = rapport.reponse if rapport.termine else rapport.avis
-        if rapport.historique_incomplet:
+        if rapport.demande_manquante:
+            avis = ("Historique incomplet. Une demande n’a pas été envoyée au modèle. "
+                    "Rappelle en bref les décisions utiles avant toute action.")
+            message = avis + ("\n\n" + message if message else "")
+        elif rapport.historique_incomplet:
             avis = ("Historique incomplet. Des échanges anciens ne tiennent plus dans le contexte. "
                     "Rappelle les consignes nécessaires avant toute action.")
             message = avis + ("\n\n" + message if message else "")
@@ -593,7 +616,7 @@ class ServeurACP:
 
             # Aucun verrou pendant le modèle. Une nouvelle consigne peut encore arriver.
             if ecarte > rang:
-                motif = "Les consignes reçues sont trop longues pour être vérifiées."
+                motif = "Les consignes reçues ne peuvent pas être vérifiées ensemble."
             elif suite:
                 motif = session.boucle.revoir_ecriture(initial, messages, debut, suite)
 

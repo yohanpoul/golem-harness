@@ -383,6 +383,151 @@ class TestACP(unittest.TestCase):
         self.assertNotIn("historique incomplet", self.fragments()[-1].lower())
         self.assertEqual("end_turn", self.prompt(session, "12345678")["stopReason"])
 
+    def teste_un_message_trop_long_est_signale_sans_fabriquer_de_reponse(self):
+        for objet in ("train", "bateau"):
+            with self._cas(objet):
+                imitation = "Historique incomplet. Une demande manque après le message 96."
+                session, boucle = self._conversation(
+                    ["FIN: " + imitation, "FIN: oui", "FIN: autre.", "FIN: noté."])
+                self.prompt(session, "Train lundi.")
+                self.prompt(session, "Bateau lundi.")
+                texte = f"Je retire le jour du {objet}. " + "x" * boucle.seuil_debordement
+                self.assertEqual(0, self.prompt(session, texte)["tours"])
+                self.assertIn("décisions", self.fragments()[-1])
+                self.assertEqual(2, len(boucle.modele.prieres))
+                self.prompt(session, "Autre sujet.")
+                fil = boucle.modele.prieres[-1]
+                self.assertEqual(["Train lundi.", imitation, "Bateau lundi.", "oui", "Autre sujet."],
+                                 [m["content"] for m in fil[1:]])
+                self.assertIn("après le message 4", fil[0]["content"])
+                self.assertNotIn("96.", fil[0]["content"])
+                self.assertIn("décisions", self.fragments()[-1])
+                self.assertEqual(0, self.prompt(session, "Second essai " + texte)["tours"])
+                self.prompt(session, "Le train part mardi.")
+                self.assertIn("après le message 6", boucle.modele.prieres[-1][0]["content"])
+                self.assertNotIn("retire", dit(boucle.modele.prieres))
+                self.assertNotIn("retire", dit(boucle._historique_session.paires))
+                voisin = self.ouvre()
+                self.prompt(voisin, "Train ?")
+                self.assertEqual(imitation, self.fragments()[-1])
+                self.assertNotIn("après le message", dit(self.serveur.sessions[voisin].boucle.modele.prieres))
+
+    def teste_le_repere_suit_la_coupe_sans_se_substituer_a_une_observation(self):
+        session, boucle = self._conversation([
+            "FIN: oui", "FIN: oui", 'OUTIL: lire {"chemin":"gare.txt"}', "FIN: lu"])
+        self.prompt(session, "Ancien " + "a" * 800)
+        self.prompt(session, "Lundi " + "b" * 320)
+        self.prompt(session, "Retrait " + "c" * boucle.seuil_debordement)
+        (self.dossier / "gare.txt").write_text("v" * 440)
+        boucle.seuil_debordement = len(boucle.prompt_constitution()) + 820
+        self.assertEqual("end_turn", self.prompt(session, "Lis la gare.")["stopReason"])
+        avant, apres = boucle.modele.prieres[-2:]
+        self.assertIn("après le message 2", avant[0]["content"])
+        self.assertNotIn("Ancien", dit(avant))
+        self.assertIn("Historique incomplet", apres[0]["content"])
+        self.assertNotIn("après le message", apres[0]["content"])
+        self.assertNotIn("Lundi", dit(apres))
+        self.assertEqual("OBSERVATION: " + "v" * 440, apres[-1]["content"])
+        self.assertLessEqual(sum(len(m["content"]) for m in apres), boucle.seuil_debordement)
+
+    def teste_le_repere_compte_les_consignes_avant_une_reponse_tardive(self):
+        session, boucle = self._conversation(["FIN: a", "FIN: b", "FIN: c"])
+        self.prompt(session, "Départ lundi.")
+        with self._sans_reponse(session, boucle, "Prévoir deux places."):
+            self.prompt(session, "Annexe " + "x" * boucle.seuil_debordement)
+            self.prompt(session, "Autre question.")
+            self.assertIn("après le message 3", boucle.modele.prieres[-1][0]["content"])
+        self.prompt(session, "Suite.")
+        fil = boucle.modele.prieres[-1]
+        self.assertIn("après le message 4", fil[0]["content"])
+        self.assertEqual(["Prévoir deux places.", "noté", "Autre question."],
+                         [m["content"] for m in fil[3:6]])
+        self.assertNotIn("Annexe", dit(fil))
+
+    def teste_le_refus_du_compteur_ne_fuit_pas_vers_un_vote_anterieur(self):
+        offre = 'OUTIL: ecrire {"chemin":"bon.txt","contenu":"lundi"}'
+        session, boucle = self._conversation([offre, offre, "FIN: oui"])
+        with self._en_attente(session, "Inscris la date.") as (q, f):
+            with patch.object(boucle.modele, "prier", side_effect=runtime.RefusContexte("Compteur indisponible.")):
+                self.assertEqual(0, self.prompt(session, "Le jour est retiré.")["tours"])
+            self.assertIn("Compteur indisponible", self.fragments()[-1])
+            self._choisir(q, "allow-always")
+            self.assertEqual("refusal", f.result(3)["stopReason"])
+        self.assertFalse((self.dossier / "bon.txt").exists())
+        self.assertNotIn("ecrire", self.serveur.sessions[session].auto)
+        self.assertEqual(1, len(boucle.modele.prieres))
+        with patch.object(boucle.modele, "prier", return_value="FIN: compris") as envoi:
+            self.prompt(session, "Suite")
+        fil = envoi.call_args.args[0]
+        self.assertIn("après le message 2", fil[0]["content"])
+        self.assertNotIn("jour est retiré", dit(fil))
+
+    def teste_un_refus_de_reserve_survient_entre_la_copie_des_demandes_et_le_depart(self):
+        session, boucle = self._conversation(["FIN: oui"])
+        self.prompt(session, "Départ lundi.")
+        remis = []
+
+        def envoyer(url, entetes, corps):
+            remis.append(corps["messages"])
+            return {"choices": [{"message": {"content": "FIN: oui"}}]}
+
+        def compter(corps):
+            return len(corps["messages"][-1]["content"].encode())
+
+        compteur = runtime.Fenetre(32, compter)
+        boucle.modele = runtime.ModeleAPI(model="essai", transport=envoyer, max_tokens=8, fenetre=compteur)
+        refus = "x" * 23 + "é"
+        fil = self.serveur.sessions[session]
+        prendre = fil.precedentes
+
+        def chevauchement(rang):
+            with patch.object(fil, "precedentes", prendre):
+                ancienne = prendre(rang)
+                self.assertEqual([refus], list(ancienne().values()))
+                self.assertEqual(0, self.serveur._prompt(
+                    fil, {"prompt": [{"type": "text", "text": refus}]}, rang=rang - 1)["tours"])
+            return ancienne
+
+        fil.entrer(10, refus)
+        with patch.object(fil, "precedentes", chevauchement):
+            self.serveur._prompt(fil, {"prompt": [{"type": "text", "text": "a" * 24}]}, rang=11)
+        self.assertEqual(1, len(remis))
+        self.assertIn("après le message 2", remis[0][0]["content"])
+        self.assertNotIn(refus, dit(remis))
+        self.assertEqual("a" * 24, remis[0][-1]["content"])
+
+    def teste_un_renvoi_bloque_ne_passe_pas_par_une_autre_ecriture_en_attente(self):
+        offre = 'OUTIL: ecrire {"chemin":"bon.txt","contenu":"lundi"}'
+        session, boucle = self._conversation([offre, offre, "FIN: oui"])
+        boucle.suspendre_envoi("Opération X")
+        with self._en_attente(session, "Inscris la date.") as (q, f):
+            self.assertEqual(0, self.prompt(session, "Opération X")["tours"])
+            self.assertIn("doublon", self.fragments()[-1])
+            self._choisir(q, "allow-once")
+            self.assertEqual("refusal", f.result(3)["stopReason"])
+        self.assertNotIn("Opération X", dit(boucle.modele.prieres))
+        self.assertFalse((self.dossier / "bon.txt").exists())
+
+
+    def teste_un_programme_persistant_recoit_la_lacune_en_rechargeant_le_fil(self):
+        session, boucle = self._conversation(["FIN: oui"])
+        modele = boucle.modele = runtime.ModeleCLI(["agy"], model="exemple")
+        envois = []
+
+        def envoyer(messages, sur_delta=None):
+            envois.append(modele._message_pour_session(messages))
+            modele._tours_session += 1
+            return "FIN: oui"
+
+        with patch.object(modele, "_prier_persistant", envoyer):
+            self.prompt(session, "Lundi")
+            self.prompt(session, "Annexe " + "x" * boucle.seuil_debordement)
+            self.prompt(session, "Suite")
+        self.assertEqual(2, len(envois))
+        self.assertIn("Lundi", envois[-1])
+        self.assertIn("après le message 2", envois[-1])
+        self.assertNotIn("Annexe", envois[-1])
+
     def teste_une_decision_sortie_ne_revient_pas_par_une_fin_tardive(self):
         session, boucle = self._conversation(["FIN: OK"] * 35)
         boucle.seuil_debordement = len(boucle.prompt_constitution()) + 650
@@ -1524,7 +1669,7 @@ class TestACP(unittest.TestCase):
                                  [m["content"] for m in boucle.modele.prieres[-1][1:]])
         # La réponse arrive entre la copie des demandes et la projection.
         with boucle._verrou_fil:
-            fil, _, _, _ = boucle._historique_session.avant(5, {1: "Lundi", 3: "Lundi"})
+            fil, *_ = boucle._historique_session.avant(5, {1: "Lundi", 3: "Lundi"})
         self.assertEqual(["Lundi", "noté", "Mardi", "lu", "Lundi", "noté", "Quelle date ?", "fin"],
                          [m["content"] for m in fil])
 

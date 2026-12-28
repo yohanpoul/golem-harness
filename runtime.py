@@ -46,7 +46,7 @@ from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, ContextManager, Iterable, Optional, Protocol
+from typing import Callable, ContextManager, Iterable, Optional, Protocol, Union
 
 from capacite import Fenetre, RefusContexte
 from noyau import (
@@ -1057,6 +1057,7 @@ class RapportBoucle:
     envoi_incertain: bool = False
     reponse_ecartee: bool = False
     interrompu: bool = False
+    demande_manquante: bool = False
 
 
 @dataclass
@@ -1224,6 +1225,7 @@ class _HistoriqueSession:
         self.paires: list[tuple[int, str, Optional[str]]] = []
         self.taille = 0
         self.dernier_ecarte = 0
+        self.dernier_refus = 0  # Rang seul, sans le texte refusé avant le premier envoi.
 
     def ajouter(self, rang: int, demande: str, reponse: Optional[str], limite: int) -> None:
         if rang <= self.dernier_ecarte:
@@ -1239,12 +1241,13 @@ class _HistoriqueSession:
             debut += 1
         del self.paires[:debut]
 
-    def avant(self, rang: int, precedentes: dict[int, str]) -> tuple[list[dict], bool, bool, bool]:
+    def avant(self, rang: int, precedentes: dict[int, str]) -> tuple[list[dict], bool, bool, bool, int]:
         """Une demande a pu se terminer depuis la copie des tours actifs.
 
         Sa réponse réelle prime. Le rang, jamais le texte, identifie le message.
         """
         messages: list[dict] = []
+        avant_refus = 0
         decalage = rang <= self.dernier_ecarte
         sans_reponse = False
         echanges = self.paires
@@ -1252,7 +1255,8 @@ class _HistoriqueSession:
             connus = {n for n, _, _ in self.paires}
             echanges = self.paires.copy()
             echanges.extend((n, texte, None) for n, texte in precedentes.items()
-                            if self.dernier_ecarte < n < rang and n not in connus)
+                            if self.dernier_ecarte < n < rang and n not in connus
+                            and n != self.dernier_refus)
             decalage |= len(echanges) != len(self.paires)
             echanges.sort(key=lambda e: e[0])
         for i, q, r in echanges:
@@ -1264,7 +1268,10 @@ class _HistoriqueSession:
                 messages.append({"role": "assistant", "content": r})
             else:
                 sans_reponse = True
-        return messages, self.dernier_ecarte > 0, decalage, sans_reponse
+            if i < self.dernier_refus < rang:
+                avant_refus = len(messages)
+        incomplet = bool(self.dernier_ecarte or avant_refus)
+        return messages, incomplet, decalage, sans_reponse, avant_refus
 
 
 @dataclass
@@ -1275,24 +1282,26 @@ class _Execution:
     conserver_demande: bool = False
     rang: Optional[int] = None
     historique_incomplet: bool = False
+    avant_refus: int = 0
     consigne_ecartee: bool = False
     fil_salon: Optional[list[dict]] = None
     arret: Optional[ArretTour] = None
     tours: int = 0
 
-    def ajuster(self, messages: list[dict], debut_tache: int, limite: int) -> bool:
-        """Faire place à la tâche et à toutes ses observations, sans trou dans le passé."""
-        if debut_tache <= 1:
-            return False
-        taille = sum(len(m["content"]) for m in messages)
-        if taille <= limite:
-            return False
-        if not self.historique_incomplet:
-            messages[0]["content"] += _LACUNE
-            taille += len(_LACUNE)
-            self.historique_incomplet = True
+    def _avis_historique(self) -> str:
+        if self.avant_refus:
+            return (f"\nHistorique incomplet. Une demande manque après le message {self.avant_refus} "
+                    "du dialogue (hors système). Les décisions précédentes ont pu changer. "
+                    "En cas de doute, demande confirmation avant d’agir. Ne rejoue pas les tâches passées.")
+        return _LACUNE if self.historique_incomplet else ""
+
+    def ajuster(self, messages: list[dict], debut_tache: int, limite: int, systeme: str) -> bool:
+        """Garder la tâche, ses observations et le suffixe du dialogue avec son avis."""
+        taille = len(systeme) + sum(len(m["content"]) for m in messages[1:])
         i = 1
-        while taille > limite and i < debut_tache:
+        while i < debut_tache and taille + len(self._avis_historique()) > limite:
+            self.historique_incomplet = True
+            debut = i
             taille -= len(messages[i]["content"])
             i += 1
             if i < debut_tache and messages[i]["role"] == "assistant":
@@ -1300,11 +1309,15 @@ class _Execution:
                 i += 1
             else:
                 self.consigne_ecartee = True
+            self.avant_refus = max(0, self.avant_refus - (i - debut))
+        # Le dictionnaire d'un appel déjà remis doit rester intact.
+        messages[0] = {"role": "system", "content": systeme + self._avis_historique()}
         del messages[1:i]
-        return True
+        return i > 1
 
 
 GardeEcriture = Callable[[dict, list[dict], int], ContextManager[Optional[str]]]
+Precedentes = Union[dict[int, str], Callable[[], dict[int, str]]]
 
 
 class BoucleAgent:
@@ -1559,14 +1572,21 @@ class BoucleAgent:
             if getattr(self.modele, "_persistant", False):
                 self._recharger_fil = True
 
-    def _refus_contexte(self, tours: int, avis: str, isole: bool, *, delegue: bool = False) -> RapportBoucle:
+    def _refus_contexte(self, tours: int, avis: str, isole: bool, *,
+                        delegue: bool = False, signaler: bool = False) -> RapportBoucle:
+        execution = self._execution.get()
         if tours and not isole and getattr(self.modele, "_persistant", False):
             # La prochaine tâche ne doit pas continuer une action inachevée.
             with self._verrou_fil:
                 self._recharger_fil = True
-        if self._execution.get().observations and not delegue:
+        if execution.observations and not delegue:
             avis += " Vérifie le résultat de l’action précédente avant de réessayer."
         rapport = self._rapport(False, None, tours, debordement=True, echec=avis)
+        if not tours and signaler and execution.rang is not None:
+            with self._verrou_fil:
+                historique = self._historique_session
+                historique.dernier_refus = max(historique.dernier_refus, execution.rang)
+            rapport.demande_manquante = rapport.historique_incomplet = True
         rapport.avis = avis
         return rapport
 
@@ -1580,7 +1600,7 @@ class BoucleAgent:
 
     def tourner(self, tache: str, *, ephemere: bool = False,
                 conserver_demande: bool = False, rang_demande: Optional[int] = None,
-                precedentes: Optional[dict[int, str]] = None,
+                precedentes: Optional[Precedentes] = None,
                 operation: Optional[str] = None,
                 fil_salon: Optional[list[dict]] = None,
                 arret: Optional[ArretTour] = None) -> RapportBoucle:
@@ -1653,10 +1673,11 @@ class BoucleAgent:
             self._execution.reset(jeton)
 
     def _tourner(self, execution: _Execution, ephemere: bool,
-                 precedentes: dict[int, str]) -> RapportBoucle:
+                 precedentes: Precedentes) -> RapportBoucle:
         golem = self.harnais.golem
         tache = execution.tache
         systeme = self.prompt_constitution()
+        minimum = len(systeme) + len(tache)
         # Le verrou ne traverse ni l'appel au modèle ni l'attente de l'utilisateur.
         with self._verrou_fil:
             if execution.rang is None:
@@ -1666,14 +1687,14 @@ class BoucleAgent:
                     systeme += _SANS_REPONSE
             else:
                 historique = self._historique_session
-                fil, execution.historique_incomplet, decalage, sans_reponse = historique.avant(
-                    execution.rang, precedentes)
+                if callable(precedentes):
+                    precedentes = precedentes()
+                (fil, execution.historique_incomplet, decalage, sans_reponse,
+                 execution.avant_refus) = historique.avant(execution.rang, precedentes)
                 execution.consigne_ecartee = any(
                     n <= historique.dernier_ecarte for n in precedentes)
                 if sans_reponse:
                     systeme += _SANS_REPONSE
-                if execution.historique_incomplet:
-                    systeme += _LACUNE
             parallele = (not ephemere and self._en_cours > 0
                          and getattr(self.modele, "_persistant", False))
             recharger = (not ephemere and self._en_cours == 0 and
@@ -1697,7 +1718,7 @@ class BoucleAgent:
                 if execution.rang is not None:
                     # Chaque appel ajoute sa demande et son résultat après la tâche.
                     debut = len(messages) - 1 - 2 * (tour - 1)
-                    reduit = execution.ajuster(messages, debut, self.seuil_debordement)
+                    reduit = execution.ajuster(messages, debut, self.seuil_debordement, systeme)
                     change = reduit or (tour == 1 and (execution.historique_incomplet or decalage))
                     if change and not appel_isole and getattr(self.modele, "_persistant", False):
                         recharger = True
@@ -1761,12 +1782,15 @@ class BoucleAgent:
                     avis = ("Le contexte dépasse la limite de la session. "
                             "La suite n’a pas été envoyée au modèle. "
                             "Découpe la demande ou réduis le contexte.")
-                    return self._refus_contexte(tour - 1, avis, appel_isole)
+                    # Une demande qui tenait seule peut être reprise à la limite exacte
+                    # avec la dernière correction. Ne pas l'évincer par un avis de plus.
+                    return self._refus_contexte(tour - 1, avis, appel_isole,
+                                                signaler=bool(fil) and minimum > self.seuil_debordement)
                 self._journaler(f"[tour {tour}] demande au modèle")
                 try:
                     reponse = self._prier_modele(messages, isole=appel_isole)
                 except RefusContexte as exc:
-                    return self._refus_contexte(tour - 1, str(exc), appel_isole)
+                    return self._refus_contexte(tour - 1, str(exc), appel_isole, signaler=bool(fil))
                 except EnvoiIncertain:
                     self._journaler(f"[tour {tour}] {AVIS_DOUBLON}")
                     rapport = self._echouer(tour, AVIS_DOUBLON, "gevurah")
@@ -2002,6 +2026,7 @@ class BoucleAgent:
         echec: Optional[str] = None,
     ) -> RapportBoucle:
         orch = self.harnais.orchestrer()
+        execution = self._execution.get()
         return RapportBoucle(
             termine=termine,
             reponse=reponse,
@@ -2014,8 +2039,9 @@ class BoucleAgent:
             echec=echec,
             # Un appel laisse une observation même si son accusé s'est perdu.
             # Un refus avant l'appel, lui, n'en laisse aucune.
-            outil_appele=bool(self._execution.get().observations),
-            historique_incomplet=self._execution.get().historique_incomplet,
+            outil_appele=bool(execution.observations),
+            historique_incomplet=execution.historique_incomplet,
+            demande_manquante=bool(execution.avant_refus),
             orchestration={
                 "mochin_zeir_anpin": orch["mochin_zeir_anpin"],
                 "zivvug": orch["zivvug"].etat,

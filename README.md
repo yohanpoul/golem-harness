@@ -101,6 +101,10 @@ Les échanges peuvent rester disponibles au-delà de douze réponses. Cet histor
 
 Les appels au modèle peuvent donc inclure davantage de texte. Si le dialogue dépasse la place disponible, Golem garde les échanges complets les plus récents et signale que l’historique est incomplet. Rappelle alors les décisions utiles avant une action. Le dialogue ne donne aucun droit supplémentaire sur tes fichiers.
 
+Si une demande est trop longue même sans le dialogue précédent, renvoie en quelques mots la correction importante. Golem garde les échanges acceptés. Quand il les présente de nouveau au modèle, il lui indique où manque la demande refusée. Le même avertissement vaut quand un compteur local empêche le premier envoi. Le modèle peut encore reprendre un ancien choix par erreur. Pour fixer toi-même la valeur et le fichier, utilise `/copie-exacte`.
+
+Si une écriture attend ton accord et qu’un autre message est refusé avant son premier envoi, Golem suspend cette écriture au lieu de renvoyer le message refusé pour vérification. Cela ne rappelle pas un envoi déjà parti.
+
 Si Golem doit écarter une consigne encore sans réponse pour faire de la place, il suspend toute écriture proposée dans cette demande et te demande quel contenu écrire. Tu peux toujours lire un fichier.
 
 Un refus ne relance pas ta demande. Si un outil est déjà intervenu, vérifie le résultat avant de réessayer. Si le contexte dépasse la limite de la session, Golem te prévient avant d’envoyer la suite au modèle.
