@@ -473,6 +473,7 @@ def construire_nouveau_modele(
                 commande=[fournisseur.commande],
                 model=modele_nom,
                 effort=effort_eff,
+                max_tokens=max_tokens,
             ),
             modele_nom,
             fournisseur.id,

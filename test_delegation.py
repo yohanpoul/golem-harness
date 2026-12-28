@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import golem
+from capacite import Fenetre
 from noyau import HarnaisKabbalistique, Inscription
 from outils import construire_vases
 from runtime import BoucleAgent, EnvoiIncertain, ModeleAPI, ModeleSimule
@@ -138,7 +139,10 @@ class TestDelegation(unittest.TestCase):
                 enfant = ModeleSimule(['OUTIL: lire {"chemin":"long.txt"}', "FIN: Ah."])
                 b = BoucleAgent(self.h, parent, construire_vases(self.racine, lambda: enfant),
                                 seuil_debordement=2000)
-                b.tourner("Fais lire la fiche.", conserver_demande=True)
+                rapport = b.tourner("Fais lire la fiche.", conserver_demande=True)
+                self.assertFalse(rapport.termine)
+                self.assertEqual(len(parent.prieres), 1)
+                self.assertIn("Délégation suspendue", rapport.avis or "")
                 self.assertEqual(len(enfant.prieres), 0 if avant else 1)
                 self.assertEqual(b.seuil_debordement, 2000)
                 self.assertIn("limite", str(b._observations))
@@ -160,6 +164,11 @@ class TestLimitesChoisies(unittest.IsolatedAsyncioTestCase):
                 self.assertIsInstance(b.modele, ModeleAPI)
                 assert isinstance(b.modele, ModeleAPI)
                 self.assertEqual(b.modele.max_tokens, 277)
+                modele = b.modele
+                modele.fenetre = Fenetre(4096, lambda c: 1)
+                a._appliquer_selection_modele({"spec": "simule"})
+                self.assertIs(b.modele, modele)
+                self.assertIn("compteur", a._historique_salon[-1]["texte"])
 
 
 if __name__ == "__main__":

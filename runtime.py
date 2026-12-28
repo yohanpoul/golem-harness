@@ -48,6 +48,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, ContextManager, Iterable, Optional, Protocol
 
+from capacite import Fenetre, RefusContexte
 from noyau import (
     Ame,
     Golem,
@@ -183,7 +184,9 @@ class ModeleAPI:
         agent: str = "",
         transport_stream: Optional[TransportStream] = None,
         effort: str = "",
+        fenetre: Optional[Fenetre] = None,
     ):
+        self.fenetre = fenetre
         self.base_url = base_url
         self.model = model
         self.api_key = api_key
@@ -237,6 +240,15 @@ class ModeleAPI:
             # Un défaut de lecture peut suivre une requête déjà traitée.
             raise EnvoiIncertain(str(exc)) from exc
 
+    def _verifier_envoi(self, corps: dict) -> None:
+        if self.fenetre is None:
+            return
+        if "request" in corps:
+            reserve = corps["request"].get("generationConfig", {}).get("maxOutputTokens")
+        else:
+            reserve = corps.get("max_tokens")
+        self.fenetre.verifier(corps, reserve)
+
     def _demander(self, messages: list[dict],
                   sur_delta: Optional[Callable[[str], None]]) -> str:
         if self.protocole == "code-assist":
@@ -251,6 +263,7 @@ class ModeleAPI:
         url = self.base_url.rstrip("/") + "/chat/completions"
         if sur_delta is not None and self._transport_stream is not None:
             return self._prier_stream_openai(url, corps, sur_delta)
+        self._verifier_envoi(corps)
         reponse = self._transport(url, self._en_tetes(), corps)
         try:
             if reponse["choices"][0].get("finish_reason") not in (None, "stop"):
@@ -278,7 +291,7 @@ class ModeleAPI:
         ]
         corps: dict = {
             "model": self.model,
-            "max_tokens": self.max_tokens or 4096,
+            "max_tokens": 4096 if self.max_tokens is None else self.max_tokens,
             "messages": tours,
         }
         if systeme:
@@ -288,6 +301,7 @@ class ModeleAPI:
             corps_flux = dict(corps, stream=True)
             morceaux: list[str] = []
             termine = False
+            self._verifier_envoi(corps_flux)
             for ligne in self._transport_stream(url, self._en_tetes(), corps_flux):
                 s = ligne.strip()
                 if not s.startswith("data:"):
@@ -318,6 +332,7 @@ class ModeleAPI:
             if not texte:
                 raise ModeleError("Anthropic n'a rendu aucun texte en streaming")
             return texte
+        self._verifier_envoi(corps)
         reponse = self._transport(url, self._en_tetes(), corps)
         try:
             if reponse.get("stop_reason") not in (None, "end_turn", "stop_sequence"):
@@ -345,6 +360,7 @@ class ModeleAPI:
         brut_non_sse: list[str] = []
         vu_sse = False
         termine = False
+        self._verifier_envoi(corps_flux)
         for ligne in self._transport_stream(url, self._en_tetes(), corps_flux):
             s = ligne.strip()
             if not s or s.startswith(":"):
@@ -427,6 +443,7 @@ class ModeleAPI:
         if self.max_tokens is not None:
             requete["generationConfig"] = {"maxOutputTokens": self.max_tokens}
         enveloppe = {"model": self.model, "request": requete}
+        self._verifier_envoi(enveloppe)
         if sur_delta is not None and self._transport_stream is not None:
             url = self.base_url.rstrip("/") + ":streamGenerateContent?alt=sse"
             return self._prier_stream_abonnement(url, enveloppe, sur_delta)
@@ -582,7 +599,12 @@ class ModeleCLI:
         timeout: int = 300,
         runner: Optional[Runner] = None,
         persistant: bool = True,
+        max_tokens: Optional[int] = None,
+        fenetre: Optional[Fenetre] = None,
     ):
+        self.max_tokens = max_tokens
+        self.fenetre = fenetre
+        self._echanges: list[str] = []
         self.commande = list(commande)
         self.model = model
         # L'effort de raisonnement est un choix d'évaluation, pas une constante :
@@ -663,6 +685,7 @@ class ModeleCLI:
         proc = self._proc
         self._proc = None
         self._tours_session = 0
+        self._echanges.clear()
         if proc is not None:
             try:
                 if proc.stdin:
@@ -695,7 +718,10 @@ class ModeleCLI:
                     "--mode", "plan", "--disable-slash-commands"]
         if self._effort_compatible_agy():
             commande.extend(["--effort", self._effort_compatible_agy()])
-        commande.extend(["--print", _prompt_depuis_messages(messages)])
+        contenu = _prompt_depuis_messages(messages)
+        if self.fenetre is not None:
+            self.fenetre.verifier(contenu, self.max_tokens)
+        commande.extend(["--print", contenu])
         try:
             with tempfile.TemporaryDirectory(prefix="golem-synthese-") as dossier:
                 proc = subprocess.run(commande, cwd=dossier, text=True, capture_output=True,
@@ -728,6 +754,13 @@ class ModeleCLI:
         with self._lock:
             proc = self._assurer_processus()
             contenu = self._message_pour_session(messages)
+            fenetre = self.fenetre
+            if fenetre is not None:
+                # Un client déjà ouvert reçoit seulement le dernier message.
+                if len(self._echanges) != 2 * self._tours_session:
+                    raise RefusContexte(
+                        "Historique du client incomplet. Rouvre le salon avant l’envoi.")
+                fenetre.verifier("\n\n".join([*self._echanges, contenu]), self.max_tokens)
             paquet = json.dumps({
                 "event": "user",
                 "message": {"role": "user", "content": contenu},
@@ -747,6 +780,8 @@ class ModeleCLI:
                 if isinstance(exc, EnvoiIncertain):
                     raise
                 raise EnvoiIncertain("Connexion interrompue avec le client.") from exc
+            if fenetre is not None:
+                self._echanges.extend((contenu, texte))
             self._tours_session += 1
             return texte
 
@@ -793,8 +828,10 @@ class ModeleCLI:
         if self._persistant:
             return self._prier_persistant(messages, sur_delta=sur_delta)
         runner = self._runner or _executer
-        appel = [*self.commande, "--model", self.model, "--print",
-                 _prompt_depuis_messages(messages)]
+        contenu = _prompt_depuis_messages(messages)
+        if self.fenetre is not None:
+            self.fenetre.verifier(contenu, self.max_tokens)
+        appel = [*self.commande, "--model", self.model, "--print", contenu]
         if self.effort:
             appel += ["--effort", self.effort]
         try:
@@ -1352,9 +1389,12 @@ class BoucleAgent:
             "si une valeur manque, pose uniquement la question nécessaire.")
         copie[debut:debut] = [{"role": "user", "content": texte} for texte in suite]
         if sum(len(m["content"]) for m in copie) > self.seuil_debordement:
-            return "Les consignes ne tiennent pas ensemble dans le contexte disponible."
+            return ("Les consignes ne tiennent pas ensemble dans le contexte disponible. "
+                    "Précise la tâche en moins de mots.")
         try:
             reponse = self._prier_modele(copie, isole=True)
+        except RefusContexte as exc:
+            return str(exc)
         except (ModeleError, OSError, TimeoutError):
             return "Impossible de vérifier les dernières consignes."
         if isinstance(reponse, str) and reponse.startswith("OUTIL:"):
@@ -1430,6 +1470,17 @@ class BoucleAgent:
             self._historique_session.ajouter(rang, texte, None, self.seuil_debordement)
             if getattr(self.modele, "_persistant", False):
                 self._recharger_fil = True
+
+    def _refus_contexte(self, tours: int, avis: str, isole: bool, *, delegue: bool = False) -> RapportBoucle:
+        if tours and not isole and getattr(self.modele, "_persistant", False):
+            # La prochaine tâche ne doit pas continuer une action inachevée.
+            with self._verrou_fil:
+                self._recharger_fil = True
+        if self._execution.get().observations and not delegue:
+            avis += " Vérifie le résultat de l’action précédente avant de réessayer."
+        rapport = self._rapport(False, None, tours, debordement=True, echec=avis)
+        rapport.avis = avis
+        return rapport
 
     def _suspendre_ecriture(self, tache: str, tour: int, motif: str, ephemere: bool) -> RapportBoucle:
         avis = "Écriture suspendue. " + motif
@@ -1575,6 +1626,8 @@ class BoucleAgent:
                                 reconstruire = getattr(self.modele, "reconstruire_contexte", None)
                                 if reconstruire is not None:
                                     reconstruire()
+                        except RefusContexte as exc:
+                            return self._refus_contexte(tour - 1, str(exc), appel_isole)
                         except SyntheseInvalide as exc:
                             return self._echouer(tour, str(exc), "gevurah")
                         except (ModeleError, TimeoutError, OSError):
@@ -1590,15 +1643,14 @@ class BoucleAgent:
                 if (ephemere or execution.conserver_demande or execution.fil_salon is not None
                         or isinstance(self.modele, (ModeleAPI, ModeleCLI))) and contexte > self.seuil_debordement:
                     avis = ("Le contexte dépasse la limite de la session. "
-                            "La suite n’a pas été envoyée au modèle.")
-                    if execution.observations:
-                        avis += " Vérifie le résultat de l’action précédente avant de réessayer."
-                    rapport = self._rapport(False, None, tour - 1, debordement=True, echec=avis)
-                    rapport.avis = avis
-                    return rapport
+                            "La suite n’a pas été envoyée au modèle. "
+                            "Découpe la demande ou réduis le contexte.")
+                    return self._refus_contexte(tour - 1, avis, appel_isole)
                 self._journaler(f"[tour {tour}] demande au modèle")
                 try:
                     reponse = self._prier_modele(messages, isole=appel_isole)
+                except RefusContexte as exc:
+                    return self._refus_contexte(tour - 1, str(exc), appel_isole)
                 except EnvoiIncertain:
                     self._journaler(f"[tour {tour}] {AVIS_DOUBLON}")
                     rapport = self._echouer(tour, AVIS_DOUBLON, "gevurah")
@@ -1668,6 +1720,9 @@ class BoucleAgent:
                                 observation = self.outils.appeler_pour(self, nom, args)
                             except Interruption:
                                 raise
+                            except RefusContexte as exc:
+                                execution.observations.append(str(exc))
+                                return self._refus_contexte(tour, str(exc), appel_isole, delegue=True)
                             except EnvoiIncertain:
                                 # Une délégation peut déjà avoir agi. Rendre
                                 # la main sans redonner la tâche au modèle.

@@ -51,7 +51,7 @@ except ImportError:  # pas de Textual : le REPL sobre prend le relais
     App = object
     TEXTUAL = False
 
-from runtime import AVIS_DOUBLON, BoucleAgent, ModeleError, empreinte_demande
+from runtime import AVIS_DOUBLON, BoucleAgent, ModeleAPI, ModeleCLI, ModeleError, empreinte_demande
 import commandes as _cmd
 import config as _config
 import providers as _providers
@@ -196,7 +196,7 @@ def detecter_branche_git(dossier: Path | None = None) -> str:
 
 
 def mesurer_contexte(boucle) -> dict[str, int]:
-    """Mesure les composantes locales du contexte envoyé au modèle."""
+    """Mesure les textes locaux avant les transformations du prochain appel."""
     seuil = max(1, int(getattr(boucle, "seuil_debordement", 20000) or 20000))
     fil = getattr(boucle, "_fil", []) or []
     taille_fil = sum(
@@ -219,8 +219,26 @@ def mesurer_contexte(boucle) -> dict[str, int]:
     }
 
 
+def decrire_limites(modele) -> str:
+    """Ne pas confondre la jauge, la règle de départ et la place distante."""
+    fenetre = getattr(modele, "fenetre", None)
+    limite = (f"Limite locale de {fenetre.limite} unités, entrée et réponse comprises. "
+              if fenetre is not None else "Aucun compteur de modèle configuré. ")
+    reserve = getattr(modele, "max_tokens", None)
+    if isinstance(modele, ModeleAPI):
+        if reserve is None and modele.protocole == "anthropic":
+            reserve = 4096
+        if reserve is not None:
+            limite += f"Plafond de réponse demandé à l’API de {reserve} jetons. "
+    if isinstance(modele, ModeleCLI):
+        if fenetre is not None and reserve is not None:
+            limite += f"Réserve locale de {reserve} unités. "
+        limite += "Le programme gère sa propre sortie. "
+    return limite + "Capacité réelle du modèle inconnue."
+
+
 def calculer_pourcentage_contexte(boucle, *, inclure_observations: bool = True) -> int:
-    """Estime le taux d'occupation réel du contexte (1 à 100 %).
+    """Estime le taux d'occupation du seuil local en caractères (1 à 100 %).
 
     Inclut la base système, le fil de conversation réellement renvoyé au modèle
     et, pendant un tour en cours (ou par défaut), les observations d'outils.
@@ -242,7 +260,7 @@ def construire_jauge_contexte(pct: int, palette: dict[str, str], largeur: int = 
             morceaux.append(f"[{couleur}]█[/]")
         else:
             morceaux.append(f"[{palette['gauge_empty']}]░[/]")
-    return f"[{palette['muted']}]contexte {pct}%[/] " + "".join(morceaux)
+    return f"[{palette['muted']}]contexte local {pct}%[/] " + "".join(morceaux)
 
 
 def formater_ligne_action(vase: str, resultat: str, palette: dict[str, str]) -> str:
@@ -2183,7 +2201,8 @@ class GolemConversation(App):
                     f"{goal_ligne}"
                     f"- **Réglages :** style `{self._personality or 'defaut'}` · rapide `{'on' if self._fast else 'off'}` · validation `{self._approvals}` · détail `{self._verbose}`\n"
                     f"- **Dossier :** `{self._dossier}` (branche : `{branche}`)\n"
-                    f"- **Contexte :** {pct}% utilisé · **Outils :** {nb_outils} · **Mémoire :** {nb_mem}"
+                    f"- **Contexte local** {pct}% du seuil en caractères · **Outils :** {nb_outils} · **Mémoire :** {nb_mem}\n"
+                    f"- {decrire_limites(self.boucle.modele)}"
                 ),
             })
             return
@@ -2200,11 +2219,14 @@ class GolemConversation(App):
             self._ajouter_entree({
                 "type": "info",
                 "texte": (
-                    f"**Contexte ({pct}% utilisé avant la prochaine demande)**\n"
+                    f"**Contexte local ({pct}% du seuil en caractères)**\n"
                     f"- Base système : {m['base']} caractères\n"
                     f"- Fil de conversation ({m['nb_fil']} message(s)) : {m['fil']} caractères\n"
                     f"- Observations d'outils ({m['nb_observations']}, {statut_obs}) : {m['observations']} caractères\n"
-                    f"- Total envoyé au prochain appel (hors prochaine demande) : {m['prochain_appel']} / {m['seuil']} caractères (tape `/compress` pour réduire le fil)"
+                    f"- Base et fil avant saisie, {m['prochain_appel']} / {m['seuil']} caractères. "
+                    "Une correction ou un outil peut modifier le prochain envoi. "
+                    "Tape `/compress` pour réduire le fil.\n"
+                    f"- {decrire_limites(self.boucle.modele)}"
                 ),
             })
             return
@@ -2607,6 +2629,15 @@ class GolemConversation(App):
     def _appliquer_selection_modele(self, resultat: Optional[dict]) -> None:
         """Applique à chaud et sauvegarde dans `data/config.json` + `data/.env`."""
         if not resultat:
+            self.query_one("#saisie", TextArea).focus()
+            return
+
+        if getattr(self.boucle.modele, "fenetre", None) is not None:
+            self._ajouter_entree({
+                "type": "erreur",
+                "texte": ("Le compteur est lié au modèle actuel. Pour en changer, "
+                          "rouvre Golem avec le modèle et le compteur voulus."),
+            })
             self.query_one("#saisie", TextArea).focus()
             return
 

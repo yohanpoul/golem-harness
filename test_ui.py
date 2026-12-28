@@ -104,7 +104,7 @@ class TestInterfaceVersion4(unittest.TestCase):
         })()
         self.assertEqual(calculer_pourcentage_contexte(fausse_boucle), 50)
         jauge = construire_jauge_contexte(50, PALETTES["sombre"], largeur=10)
-        self.assertIn("contexte 50%", jauge)
+        self.assertIn("contexte local 50%", jauge)
         self.assertIn("█", jauge)
         self.assertIn("░", jauge)
 
@@ -804,14 +804,16 @@ class TestConversationPilot(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause(0.05)
             self.assertEqual(len(boucle._fil), 6)
 
-            # 3. /context mentionne le fil et le total du prochain appel
+            # 3. /context distingue les textes connus du futur envoi.
             app.query_one("#saisie", TextArea).load_text("/context")
             await pilot.pause()
             app.action_envoyer()
             await pilot.pause()
             salon = self._salon(app)
             self.assertIn("Fil de conversation (6 message(s))", salon)
-            self.assertIn("Total envoyé au prochain appel", salon)
+            self.assertIn("Base et fil avant saisie", salon)
+            self.assertIn("Capacité réelle du modèle inconnue", salon)
+            self.assertNotIn("Total envoyé au prochain appel", salon)
 
             # 4. /compress --preview n'altère pas _fil
             app.query_one("#saisie", TextArea).load_text("/compress 1 --preview")

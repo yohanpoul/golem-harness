@@ -93,6 +93,14 @@ Si Golem doit écarter une consigne encore sans réponse pour faire de la place,
 
 Un refus ne relance pas ta demande. Si un outil est déjà intervenu, vérifie le résultat avant de réessayer. Si le contexte dépasse la limite de la session, Golem te prévient avant d’envoyer la suite au modèle.
 
+### Quelle place reste-t-il pour la réponse ?
+
+Dans le chat, `/context` indique la taille des textes locaux. La jauge se rapporte à `--seuil-debordement`, fixé par défaut à 20 000 caractères. Une correction rappelée ou le résultat d’un outil peut encore modifier l’envoi. Sur une API, `--max-tokens` demande un plafond pour la réponse. La capacité effective du modèle reste inconnue.
+
+Pour intégrer un compteur local en Python, passe `fenetre=Fenetre(limite, compter)` à `ModeleAPI` ou `ModeleCLI` en important `Fenetre` depuis `capacite`. Fournis aussi `max_tokens` dans la même unité. Le compteur reçoit une copie du corps HTTP final sans les en-têtes et renvoie la taille de l’entrée seule. Pour un programme local, il reçoit les textes du processus courant séparés par deux sauts de ligne, réponses précédentes comprises. Un appel isolé reçoit seulement son propre texte. Le programme peut avoir un état interne invisible et reste libre de la longueur de sa réponse.
+
+Golem vérifie avant chaque envoi que l’entrée et la réponse réservée tiennent ensemble. L’égalité est acceptée. Une mesure impossible suspend l’envoi. Le compteur est propre au modèle choisi et doit rester local, car il voit les textes de la conversation. Sans compteur, seule la limite en caractères protège l’entrée.
+
 Les données locales incluent les paramètres, la mémoire et le journal. Garde-les hors du dépôt. Pour mettre à jour une installation suivie par Git, utilise `python3 golem.py --update`. Conserve tes sauvegardes.
 
 ## État et tests

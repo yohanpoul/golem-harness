@@ -33,6 +33,7 @@ import subprocess
 from pathlib import Path
 
 from noyau import HarnaisKabbalistique, Inscription
+from capacite import RefusContexte
 from runtime import AVIS_DOUBLON, LIMITE_OBSERVATION, BoucleAgent, EnvoiIncertain, Outils
 
 # Le plafond par défaut de `terminal`, repris du dépôt officiel
@@ -291,6 +292,8 @@ def construire_vases(
             return f"[délégué, {rapport.tours} tour(s)] {rapport.reponse}"
         if rapport.envoi_incertain:
             raise EnvoiIncertain(AVIS_DOUBLON)
+        if rapport.debordement and rapport.avis:
+            raise RefusContexte("Délégation suspendue. " + rapport.avis)
         return (f"[délégué, échec en {rapport.tours} tour(s)] {rapport.echec or 'pas de FIN'}")
 
     # La description porte la signature, sinon le modèle devine les noms

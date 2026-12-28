@@ -253,7 +253,7 @@ def _modele_du_fournisseur(args: argparse.Namespace) -> Modele:
                 "claude-opus-5-5-high…) ; `gemini-4-neon` seul n'existe pas."
             )
         return ModeleCLI(commande=[fournisseur.commande], model=modele_nom,
-                         effort=args.effort)
+                         effort=args.effort, max_tokens=args.max_tokens)
     secret = args.cle or providers.cle(fournisseur) or providers.jeton(fournisseur)
     if not secret and not fournisseur.cle_optionnelle:
         manquant = (
@@ -653,6 +653,7 @@ def servir(args: argparse.Namespace, dossier: Path,
             modele,
             construire_vases(cible, lambda: modele, coffre=coffre),
             max_tours=args.max_tours,
+            max_tokens=args.max_tokens,
             capteur=Capteur(cible),
             seuil_debordement=args.seuil_debordement,
         )
@@ -698,10 +699,8 @@ def principal(argv: list[str] | None = None) -> int:
                         help="l'effort de raisonnement demandé au modèle "
                              "(voyage `agy` seulement)")
     parser.add_argument("--max-tokens", type=int, default=8000,
-                        help="borne de tokens de sortie (défaut : 8000). Les API "
-                             "qui facturent à la réservation (OpenRouter) refusent "
-                             "sans borne : le défaut du modèle, 65 536, dépasse "
-                             "le solde et renvoie un HTTP 402.")
+                        help="plafond de réponse demandé aux API (8000 jetons par défaut). "
+                             "Avec un programme local, une réserve éventuelle ne borne pas sa sortie.")
     parser.add_argument("--etat", default=None,
                         help=f"chemin de l'état persisté (défaut : {ETAT_DEFAUT})")
     parser.add_argument("--max-tours", type=int, default=12,
@@ -721,10 +720,8 @@ def principal(argv: list[str] | None = None) -> int:
                              "la boucle, l'état persisté entre les messages "
                              "(l'expérience d'usage, sixième point de la V1)")
     parser.add_argument("--seuil-debordement", type=int, default=20000,
-                        help="nombre de caractères que le contexte tient avant "
-                             "de déborder "
-                             "(défaut : 20000 ; un seuil minuscule prouve que "
-                             "la réparation automatique est sollicitée)")
+                        help="limite locale des textes en caractères (20000 par défaut). "
+                             "La capacité du modèle en jetons peut différer.")
     parser.add_argument("--portee", default=None, help="la portée de la constitution")
     parser.add_argument("--duree", default=None, help="la durée de la constitution")
     parser.add_argument("--proprietaire", default=None,
@@ -738,6 +735,8 @@ def principal(argv: list[str] | None = None) -> int:
                         help="objectif de la tâche pour guider les améliorations")
     parser.add_argument("--kavanah", dest="kavanah", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.max_tokens <= 0 or args.seuil_debordement <= 0:
+        parser.error("--max-tokens et --seuil-debordement doivent être positifs.")
 
     # Le dossier de la course, unique racine de tout ce que le golem lit ou écrit.
     # Sans --dossier, c'est le dossier privé du dépôt. Mesuré le 09/12/2026 : sans
