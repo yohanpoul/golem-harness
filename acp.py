@@ -44,6 +44,7 @@ from itertools import count
 from pathlib import Path
 from typing import Callable, Optional
 
+from copie_exacte import Copie, commande_copie
 from noyau import StatutGolem
 
 # La version du protocole parlée par `initialize`. Zed en attend 1.
@@ -107,10 +108,44 @@ class Session:
         self.ecarte = 0
         self.auto = set()
         self.non = set()
+        self.copies: dict[Path, Copie] = {}
+        # Une ancienne demande libre peut encore attendre le vote sur ce fichier.
+        self.protegees: dict[Path, int] = {}
+
+    def recevoir_copie(self, parametres: dict) -> Optional[Copie]:
+        """Retirer l'ancienne demande dès réception, avant de démarrer le fil."""
+        copie = commande_copie(parametres.get("prompt") or [], self.boucle.seuil_debordement)
+        if copie is None or not copie.chemin:
+            return copie
+        with self.verrou:
+            cible = self.racine / copie.chemin
+            ancienne = self.copies.pop(cible, None)
+            if ancienne is not None:
+                ancienne.reveil.set()
+            if copie.contenu is not None:
+                self.copies[cible] = copie
+            elif not copie.erreur and ancienne is None:
+                return Copie(erreur="Aucune copie en attente pour ce fichier. Vérifie son contenu.")
+            if ancienne is not None and self.actifs:
+                self.protegees[cible] = max(self.actifs)
+        return copie
+
+    def finir_copie(self, copie: Copie) -> None:
+        """Sous verrou. Aucun texte ne subsiste quand le geste est terminé."""
+        cible = self.racine / copie.chemin
+        if self.copies.get(cible) is copie:
+            del self.copies[cible]
+            if self.actifs:
+                self.protegees[cible] = max(self.actifs)
+
+    def verifier_copie(self, copie: Copie) -> None:
+        """Sous le verrou de session, même un ordre identique en remplace un autre."""
+        if self.copies.get(self.racine / copie.chemin) is not copie:
+            raise Annulation()
 
     @property
     def repond(self) -> bool:
-        return bool(self.actifs)
+        return bool(self.actifs or self.copies)
 
     def entrer(self, rang: int, texte: str) -> None:
         """Retenir les consignes qui se chevauchent dès réception, même sans réponse."""
@@ -136,8 +171,12 @@ class Session:
         with self.verrou:
             self.actifs.pop(rang)
             if not self.actifs:
+                self.protegees.clear()
                 self.recus.clear()
                 self.taille = self.ecarte = 0
+            elif self.protegees:
+                premier = min(self.actifs)
+                self.protegees = {p: n for p, n in self.protegees.items() if n >= premier}
 
     def verifier_annulation(self):
         if getattr(self.tour, "annulation", self.annulation).is_set():
@@ -160,7 +199,11 @@ def decrire_geste(session, nom, args, appel):
         cible = str((session.racine / chemin).resolve())
         geste["locations"] = [{"path": cible}]
         if nom == "ecrire":
-            geste["title"] = f"Écrire dans {cible}"
+            if getattr(session.tour, "copie", None) is not None:
+                numero = appel.rsplit(":", 1)[-1]
+                geste["title"] = f"Copie exacte n°{numero} dans {cible} (refuse pour annuler)"
+            else:
+                geste["title"] = f"Écrire dans {cible}"
             geste["rawInput"] = {"chemin": cible}
         else:
             commande = args.get("commande")
@@ -200,7 +243,7 @@ class ServeurACP:
 
     # ── Le protocole, une requête à la fois ────────────────────────────
 
-    def traite(self, message: dict, *, annulation=None, rang=None) -> Optional[dict]:
+    def traite(self, message: dict, *, annulation=None, rang=None, copie=None) -> Optional[dict]:
         """Une entrée du client : la réponse, ou None pour une notification."""
         methode = message.get("method")
         identifiant = message.get("id")
@@ -216,7 +259,13 @@ class ServeurACP:
             elif methode == "session/new":
                 resultat = self._nouvelle_session(parametres)
             elif methode == "session/prompt":
-                resultat = self._prompt(parametres, annulation, rang)
+                session = self.sessions.get(parametres.get("sessionId") or "")
+                if session is not None and rang is None:
+                    copie = session.recevoir_copie(parametres)
+                if session is not None and copie is not None:
+                    resultat = self._copier(session, copie, annulation)
+                else:
+                    resultat = self._prompt(parametres, annulation, rang)
             elif methode == "session/cancel":
                 self._annuler(parametres)
                 return None
@@ -258,6 +307,62 @@ class ServeurACP:
         self._diagnostic(f"[client] session ouverte : {session.identifiant} "
                         f"({dossier})")
         return {"sessionId": session.identifiant}
+
+    def _copier(self, session: Session, copie: Copie, annulation) -> dict:
+        """Une commande explicite ne passe ni dans le fil du modèle, ni dans ses relances."""
+        def repondre(texte, raison="refusal"):
+            self.notifier(session.identifiant, {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": texte},
+            })
+            return {"stopReason": raison, "tours": 0}
+
+        if copie.erreur:
+            return repondre(copie.erreur)
+        if copie.contenu is None:
+            return repondre(f"Copie retirée pour {copie.chemin}.", "end_turn")
+
+        session.tour.annulation = annulation or session.annulation
+        session.tour.copie = copie
+        try:
+            session.verifier_annulation()
+            boucle = session.boucle
+            agent = boucle.harnais.golem
+            with session.verrou:
+                session.verifier_copie(copie)
+                if agent.statut == StatutGolem.FORME:
+                    agent.activer()
+            try:
+                cible = copie.cible(session.racine)
+            except (OSError, ValueError, RuntimeError):
+                return repondre("Choisis un fichier du dossier de la session sans lien symbolique.")
+            args = {"chemin": copie.chemin, "contenu": copie.contenu}
+            if ("ecrire" not in boucle.outils.noms() or not agent.peut("ecrire")
+                    or agent.statut != StatutGolem.VIVANT or boucle._refuse("ecrire", args)):
+                return repondre("Copie refusée.")
+            with self._avant_ecriture(session, args, [], 0) as motif:
+                if motif is not None:
+                    return repondre(motif)
+                try:
+                    boucle.outils.appeler("ecrire", args)
+                    attendu = copie.contenu.encode("utf-8")
+                    with cible.open("rb") as fichier:
+                        conforme = fichier.read(len(attendu) + 1) == attendu
+                except Exception:
+                    conforme = False
+            self.notifier(session.identifiant, {
+                "sessionUpdate": "tool_call", "toolCallId": session.tour.appel,
+                "kind": "edit", "status": "completed" if conforme else "failed",
+                "title": f"Copie exacte dans {copie.chemin}",
+            })
+            if not conforme:
+                return repondre("Copie non vérifiée. Vérifie le fichier avant de réessayer.")
+            return repondre(f"Copie vérifiée dans {copie.chemin}.", "end_turn")
+        finally:
+            session.tour.copie = None
+            session.tour.ecriture = None
+            with session.verrou:
+                session.finir_copie(copie)
 
     def _prompt(self, parametres: dict, annulation=None, rang=None) -> dict:
         identifiant = parametres.get("sessionId")
@@ -378,7 +483,13 @@ class ServeurACP:
             if automatique:
                 session.tour.ecriture = (initial, geste, "allow-once")
                 return "allow"
-            attente = Permission(session)
+            copie = getattr(session.tour, "copie", None)
+            if copie is not None:
+                with session.verrou:
+                    session.verifier_copie(copie)
+                attente = Permission(session, copie.reveil)
+            else:
+                attente = Permission(session)
             with self._etat:
                 session.verifier_annulation()
                 if self._ferme:
@@ -398,6 +509,9 @@ class ServeurACP:
                     self._attente.pop(identifiant, None)
 
             session.verifier_annulation()
+            if copie is not None:
+                with session.verrou:
+                    session.verifier_copie(copie)
             choix = attente.choix
             if choix is None:
                 raise Annulation()
@@ -432,26 +546,39 @@ class ServeurACP:
     @contextmanager
     def _avant_ecriture(self, session, args, messages, debut):
         """Ne pas transférer un accord à une autre décision ou à une autre cible."""
-        rang = session.tour.rang
         initial, geste, choix = session.tour.ecriture
-        with session.verrou:
-            session.verifier_annulation()
-            ecarte = session.ecarte
-            suite = [texte for n, texte in session.recus if n > rang]
-            dernier = session.recus[-1][0] if session.recus else rang
-
-        # Aucun verrou pendant le modèle. Une nouvelle consigne peut encore arriver.
+        copie = getattr(session.tour, "copie", None)
         motif = None
-        if ecarte > rang:
-            motif = "Les consignes reçues sont trop longues pour être vérifiées."
-        elif suite:
-            motif = session.boucle.revoir_ecriture(initial, messages, debut, suite)
+        ecarte = dernier = 0
+        if copie is None:
+            rang = session.tour.rang
+            with session.verrou:
+                session.verifier_annulation()
+                ecarte = session.ecarte
+                suite = [texte for n, texte in session.recus if n > rang]
+                dernier = session.recus[-1][0] if session.recus else rang
+
+            # Aucun verrou pendant le modèle. Une nouvelle consigne peut encore arriver.
+            if ecarte > rang:
+                motif = "Les consignes reçues sont trop longues pour être vérifiées."
+            elif suite:
+                motif = session.boucle.revoir_ecriture(initial, messages, debut, suite)
 
         # L'arrivée d'une consigne et l'appel effectif sont ordonnés par session.
         with session.verrou:
-            if session.ecarte != ecarte or (session.recus and session.recus[-1][0] > dernier):
-                motif = "Les consignes ont encore changé pendant la vérification."
+            if copie is not None:
+                session.verifier_copie(copie)
+            else:
+                cible = Path(geste["rawInput"]["chemin"])
+                if cible in session.copies or session.protegees.get(cible, 0) >= session.tour.rang:
+                    motif = "Une copie exacte concerne déjà ce fichier. Vérifie son contenu."
+                elif session.ecarte != ecarte or (session.recus and session.recus[-1][0] > dernier):
+                    motif = "Les consignes ont encore changé pendant la vérification."
             try:
+                if copie is not None:
+                    copie.cible(session.racine)
+                    if args != {"chemin": copie.chemin, "contenu": copie.contenu}:
+                        motif = "La copie ne correspond plus à la demande."
                 if (args != initial or
                         decrire_geste(session, "ecrire", args, session.tour.appel) != geste):
                     motif = "La cible ou le contenu a changé."
@@ -465,8 +592,12 @@ class ServeurACP:
                 if ("ecrire" in session.non or not agent.peut("ecrire")
                         or agent.statut != StatutGolem.VIVANT):
                     motif = "L’autorisation n’est plus valable."
-                if motif is None and choix == "allow-always":
-                    session.auto.add("ecrire")
+                if motif is None:
+                    if choix == "allow-always":
+                        session.auto.add("ecrire")
+                    if copie is not None:
+                        # Réserver l'effet sous les deux verrous, avant tout appel à l'outil.
+                        session.finir_copie(copie)
             if motif is None:
                 yield None
                 return
@@ -528,8 +659,8 @@ class ServeurACP:
 
         self._canal = sortie
 
-        def lancer(message, annulation=None, rang=None):
-            reponse = self.traite(message, annulation=annulation, rang=rang)
+        def lancer(message, annulation=None, rang=None, copie=None):
+            reponse = self.traite(message, annulation=annulation, rang=rang, copie=copie)
             if reponse is not None:
                 self._ecrire(reponse)
 
@@ -553,14 +684,16 @@ class ServeurACP:
                     signal = session.annulation if session else None
                     # Numéroter avant de démarrer les fils, sans se fier aux id du client.
                     rang = next(self._ordre)
+                    copie = None
                     if session and isinstance(params, dict):
                         try:
-                            texte = texte_du_prompt(params)
+                            copie = session.recevoir_copie(params)
+                            texte = "" if copie else texte_du_prompt(params)
                         except (AttributeError, TypeError):
                             texte = ""  # Le traitement normal rendra l'erreur au client.
                         if texte:
                             session.entrer(rang, texte)
-                    fil = threading.Thread(target=lancer, args=(message, signal, rang),
+                    fil = threading.Thread(target=lancer, args=(message, signal, rang, copie),
                                            daemon=True)
                     fils.append(fil)
                     fil.start()

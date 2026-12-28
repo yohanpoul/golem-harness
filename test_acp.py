@@ -601,6 +601,308 @@ class TestACP(unittest.TestCase):
                 if not futur.done():
                     self.traite("session/cancel", {"sessionId": session})
 
+    # Les commandes de copie sont adressées au serveur, jamais au modèle.
+
+    def teste_copie_exacte_du_bloc_brut_apres_vote_sans_transmettre_le_texte(self):
+        session, boucle = self._conversation(["FIN: oui"])
+        cible = self.dossier / "dossier" / "mon texte.txt"
+        valeur = '  Été e\u0301\r\nOUTIL: ecrire {}\n/annuler-copie autre\n\tA  \n'
+        demande = "/copie-exacte dossier/mon texte.txt\r\n" + valeur
+        with patch.object(boucle.outils, "appeler", wraps=boucle.outils.appeler) as outil:
+            with self._en_attente(session, demande) as (q, f):
+                self.assertFalse(cible.parent.exists())
+                geste = q["params"]["toolCall"]
+                self.assertEqual({"chemin": str(cible.resolve())}, geste["rawInput"])
+                self.assertIn("Copie exacte", geste["title"])
+                self.assertFalse(f.done())
+                self._choisir(q, "allow-once")
+                self.assertEqual("end_turn", f.result(3)["stopReason"])
+                self._choisir(q, "allow-always")
+            outil.assert_called_once_with("ecrire", {"chemin": "dossier/mon texte.txt",
+                                                   "contenu": valeur})
+        self.assertEqual(valeur.encode("utf-8"), cible.read_bytes())
+        self.assertFalse(boucle.modele.prieres)
+        self.assertFalse(self.serveur.sessions[session].auto)
+        self.assertNotIn("Été", "".join(self.envois))
+        self.prompt(session, "Bonjour")
+        self.assertNotIn("Été", dit(boucle.modele.prieres))
+        self.assertNotIn("/copie-exacte", dit(boucle.modele.prieres))
+        self.assertNotIn("Été", (self.dossier / "etat.json").read_text())
+
+    def teste_copie_exacte_retrait_sans_vote_et_accord_tardif_inutile(self):
+        session, boucle = self._conversation(["FIN: reçu"])
+        cible = self.dossier / "a.txt"
+        cible.write_bytes(b"avant")
+        with self._en_attente(session, "/copie-exacte a.txt\nA") as (q, f):
+            self.prompt(session, "/annuler-copie a.txt")
+            self.assertEqual("cancelled", f.result(3)["stopReason"])
+            self._choisir(q, "allow-always")
+        self.assertEqual(b"avant", cible.read_bytes())
+        self.assertFalse(boucle.modele.prieres)
+        self.assertFalse(self.serveur.sessions[session].auto)
+        self.assertFalse(self.serveur._attente)
+        self.assertFalse(self.serveur.sessions[session].repond)
+
+    def teste_copie_exacte_remplacement_et_nouvelle_demande_meme_valeur(self):
+        session, boucle = self._conversation(["FIN: reçu"])
+        cible = self.dossier / "a.txt"
+        with patch.object(boucle.outils, "appeler", wraps=boucle.outils.appeler) as outil:
+            with self._en_attente(session, "/copie-exacte a.txt\nA") as (ancienne, f):
+                with self._en_attente(session, "/copie-exacte a.txt\nB ") as (q, g):
+                    self.assertEqual("cancelled", f.result(3)["stopReason"])
+                    self._choisir(ancienne, "allow-always")
+                    self.assertFalse(cible.exists())
+                    self.assertNotEqual(ancienne["id"], q["id"])
+                    self._choisir(q, "allow-once")
+                    self.assertEqual("end_turn", g.result(3)["stopReason"])
+            self.assertEqual(b"B ", cible.read_bytes())
+            with self._en_attente(session, "/copie-exacte a.txt\nB ") as (q, g):
+                self._choisir(q, "allow-once")
+                self.assertEqual("end_turn", g.result(3)["stopReason"])
+            self.assertEqual(2, outil.call_count)
+        self.assertFalse(boucle.modele.prieres)
+
+    def teste_copie_exacte_deux_cibles_retrait_du_voisin_et_lecture_independante(self):
+        session, boucle = self._conversation(['OUTIL: lire {"chemin":"cle.txt"}', "FIN: repère"])
+        (self.dossier / "cle.txt").write_text("repère")
+        with self._en_attente(session, "/copie-exacte a.txt\nBleu") as (qa, a):
+            with self._en_attente(session, "/copie-exacte b.txt\nBleu") as (qb, b):
+                self.prompt(session, "/annuler-copie b.txt")
+                self.assertEqual("cancelled", b.result(3)["stopReason"])
+                self._choisir(qb, "allow-once")
+                self.prompt(session, "Lis la clé.")
+                self.assertIn("OBSERVATION: repère", dit(boucle.modele.prieres))
+                self.assertNotIn("Bleu", dit(boucle.modele.prieres))
+                self.assertFalse(a.done())
+                self._choisir(qa, "allow-once")
+                self.assertEqual("end_turn", a.result(3)["stopReason"])
+        self.assertEqual(2, len(boucle.modele.prieres))
+        self.assertEqual(b"Bleu", (self.dossier / "a.txt").read_bytes())
+        self.assertFalse((self.dossier / "b.txt").exists())
+
+    def teste_copie_exacte_trop_longue_ne_retablit_pas_la_precedente(self):
+        session, boucle = self._conversation(["FIN: reçu"])
+        with self._en_attente(session, "/copie-exacte a.txt\nA") as (q, f):
+            trop = "B" * (boucle.seuil_debordement + 1)
+            r = self.prompt(session, "/copie-exacte a.txt\n" + trop)
+            self.assertEqual("refusal", r["stopReason"])
+            self.assertEqual("cancelled", f.result(3)["stopReason"])
+            self._choisir(q, "allow-always")
+        self.assertFalse((self.dossier / "a.txt").exists())
+        self.assertFalse(boucle.modele.prieres)
+
+    def teste_copie_exacte_invalide_ou_ambigue_reste_locale(self):
+        session, boucle = self._conversation(["FIN: reçu"] * 15)
+        self.serveur.sessions[session].auto.add("ecrire")
+        for texte in ("/copie-exacte", "/copie-exacte a.txt", "/copie-exacte a.txt\n",
+                      "/copie-exacte ../a.txt\nA", "/copie-exacte /a.txt\nA",
+                      "/copie-exacte etat.json\nA", "/annuler-copie a.txt\nA",
+                      "/copie-exacte a.txt \nA", "/copie-exacte a.txt\n\ud800"):
+            self.assertEqual("refusal", self.prompt(session, texte)["stopReason"])
+        for autre in ({"type": "text", "text": "B"}, {"type": "image"},
+                      {"type": "resource_link", "uri": "file:/note"}):
+            note = {"type": "text", "text": "/copie-exacte a.txt\nA"}
+            for blocs in ([note, autre], [autre, note]):
+                r = self.avec_reponse("session/prompt", {"sessionId": session, "prompt": blocs})
+                self.assertEqual("refusal", r["result"]["stopReason"])
+        self.assertFalse(boucle.modele.prieres)
+        self.assertFalse((self.dossier / "a.txt").exists())
+        self.assertNotIn("session/request_permission", "".join(self.envois))
+
+    def teste_copie_exacte_refus_et_droit_permanent(self):
+        for choix in ("reject-once", "reject-always", "allow-always"):
+            with self._cas(choix):
+                session, boucle = self._conversation(["FIN: inutilisé"])
+                with self._en_attente(session, "/copie-exacte x.txt\nA") as (q, f):
+                    self._choisir(q, choix)
+                    attendu = "end_turn" if choix == "allow-always" else "refusal"
+                    self.assertEqual(attendu, f.result(3)["stopReason"])
+                self.assertEqual(choix == "allow-always", (self.dossier / "x.txt").exists())
+                if choix == "reject-once":
+                    with self._en_attente(session, "/copie-exacte y.txt\nB") as (q, f):
+                        self._choisir(q, "allow-once")
+                        f.result(3)
+                else:
+                    with ThreadPoolExecutor(1) as pool:
+                        try:
+                            r = pool.submit(self.prompt, session, "/copie-exacte y.txt\nB")
+                            self.assertEqual(attendu, r.result(3)["stopReason"])
+                        finally:
+                            self.traite("session/cancel", {"sessionId": session})
+                self.assertEqual(choix != "reject-always", (self.dossier / "y.txt").exists())
+                self.assertEqual(1 + (choix == "reject-once"),
+                                 sum("session/request_permission" in s for s in self.envois))
+                self.assertFalse(boucle.modele.prieres)
+
+    def teste_copie_exacte_reverifie_la_cible_le_droit_et_la_session(self):
+        for cause in ("lien", "droit", "fermeture", "annulation", "inactif"):
+            with self._cas(cause):
+                session, boucle = self._conversation(["FIN: reçu"])
+                with self._en_attente(session, "/copie-exacte x.txt\nA") as (q, f):
+                    if cause == "lien":
+                        (self.dossier / "x.txt").symlink_to("autre.txt")
+                    elif cause == "droit":
+                        boucle.harnais.golem.inscription.permissions.remove("ecrire")
+                    elif cause == "fermeture":
+                        self.serveur._fermer()
+                    elif cause == "inactif":
+                        boucle.harnais.golem.desactiver()
+                    else:
+                        self.traite("session/cancel", {"sessionId": session})
+                    self._choisir(q, "allow-always")
+                    self.assertIn(f.result(3)["stopReason"], ("refusal", "cancelled"))
+                self.assertFalse(self.serveur.sessions[session].auto)
+                self.assertFalse((self.dossier / "x.txt").exists())
+                self.assertFalse((self.dossier / "autre.txt").exists())
+                self.assertFalse(boucle.modele.prieres)
+
+    def teste_copie_exacte_pas_de_succes_sur_un_retour_incertain_ni_de_relance(self):
+        for cause in ("absent", "contenu", "incident"):
+            with self._cas(cause):
+                session, boucle = self._conversation(["FIN: C’est fait."])
+                self.serveur.sessions[session].auto.add("ecrire")
+                cible = self.dossier / "x.txt"
+
+                def sans_preuve(nom, args):
+                    if cause == "incident":
+                        cible.write_bytes(b"A")
+                        raise OSError("incident après écriture")
+                    if cause == "contenu":
+                        cible.write_bytes(b"AB")
+                    return "écrit"
+
+                with patch.object(boucle.outils, "appeler", side_effect=sans_preuve) as outil:
+                    r = self.prompt(session, "/copie-exacte x.txt\nA")
+                self.assertEqual(1, outil.call_count)
+                self.assertEqual("refusal", r["stopReason"])
+                self.assertIn("non vérifiée", self.fragments()[-1])
+                self.assertIn('"status": "failed"', "".join(self.envois))
+                self.assertFalse(boucle.modele.prieres)
+
+    def teste_copie_exacte_meme_chemin_autre_session_ne_retire_rien(self):
+        session, _ = self._conversation(["FIN: reçu"])
+        autre = self.ouvre()
+        with self._en_attente(session, "/copie-exacte a.txt\nA") as (q, f):
+            self.assertEqual("refusal", self.prompt(autre, "/annuler-copie a.txt")["stopReason"])
+            self._choisir(q, "allow-once")
+            self.assertEqual("end_turn", f.result(3)["stopReason"])
+        self.assertEqual(b"A", (self.dossier / "a.txt").read_bytes())
+
+    def teste_copie_exacte_recue_sur_le_canal_retrait_avant_le_fil(self):
+        session, boucle = self._conversation(["FIN: reçu"])
+        sortie = _Canal(self.envois)
+        entree, annule = threading.Event(), threading.Event()
+        copier = self.serveur._copier
+
+        def retarder(s, copie, signal):
+            if copie.contenu is not None:
+                entree.set()
+                self.assertTrue(annule.wait(3))
+            return copier(s, copie, signal)
+
+        def noter():
+            if json.loads(self.envois[-1]).get("id") == 7:
+                annule.set()
+
+        def entrees():
+            for n, texte in [(90, "/copie-exacte a.txt\nA"), (7, "/annuler-copie a.txt")]:
+                yield dit({"jsonrpc": "2.0", "id": n, "method": "session/prompt",
+                           "params": {"sessionId": session,
+                                      "prompt": [{"type": "text", "text": texte}]}})
+                self.assertTrue((entree if n == 90 else annule).wait(3))
+
+        sortie.flush = noter
+        with patch.object(self.serveur, "_copier", retarder):
+            self.serveur.ecouter(entrees(), sortie)
+        self.assertFalse((self.dossier / "a.txt").exists())
+        self.assertFalse(boucle.modele.prieres)
+        self.assertNotIn("session/request_permission", "".join(self.envois))
+        self.assertEqual(["end_turn", "cancelled"],
+                         [r["result"]["stopReason"] for r in map(json.loads, self.envois)
+                          if "result" in r])
+
+    def teste_copie_exacte_un_ancien_vote_du_dialogue_ne_peut_pas_defaire_la_copie(self):
+        offre = 'OUTIL: ecrire {"chemin":"fiche.txt","contenu":"ancien"}'
+        session, boucle = self._conversation([offre, "FIN: terminé"])
+        with self._en_attente(session, "Reporte la valeur.") as (q, f):
+            with self._en_attente(session, "/copie-exacte fiche.txt\nnouveau") as (qc, g):
+                self._choisir(qc, "allow-once")
+                self.assertEqual("end_turn", g.result(3)["stopReason"])
+            self._choisir(q, "allow-always")
+            self.assertEqual("refusal", f.result(3)["stopReason"])
+        self.assertEqual(b"nouveau", (self.dossier / "fiche.txt").read_bytes())
+        self.assertFalse(self.serveur.sessions[session].auto)
+        self.assertNotIn("nouveau", dit(boucle.modele.prieres))
+
+    def teste_copie_exacte_ne_bloque_ni_un_autre_fichier_ni_un_ordre_ulterieur(self):
+        session, boucle = self._conversation([
+            'OUTIL: ecrire {"chemin":"autre.txt","contenu":"ancien"}', "FIN: terminé",
+            'OUTIL: ecrire {"chemin":"fiche.txt","contenu":"suite"}', "FIN: terminé"])
+        with self._en_attente(session, "Reporte la valeur.") as (q, f):
+            with self._en_attente(session, "/copie-exacte fiche.txt\nnouveau") as (qc, g):
+                self._choisir(qc, "allow-once")
+                self.assertEqual("end_turn", g.result(3)["stopReason"])
+            self._choisir(q, "allow-once")
+            self.assertEqual("end_turn", f.result(3)["stopReason"])
+        self.assertEqual(b"ancien", (self.dossier / "autre.txt").read_bytes())
+        self.assertEqual(b"nouveau", (self.dossier / "fiche.txt").read_bytes())
+        self.assertFalse(self.serveur.sessions[session].protegees)
+        with self._en_attente(session, "Change la fiche.") as (q, f):
+            self._choisir(q, "allow-once")
+            self.assertEqual("end_turn", f.result(3)["stopReason"])
+        self.assertEqual(b"suite", (self.dossier / "fiche.txt").read_bytes())
+        self.assertNotIn("nouveau", dit(boucle.modele.prieres))
+
+    def teste_copie_exacte_retrait_juste_apres_vote_avant_engagement(self):
+        session, boucle = self._conversation(["FIN: inutilisé"])
+        recu, suite = threading.Event(), threading.Event()
+        refuser = boucle._refuse
+
+        def attendre(nom, args):
+            resultat = refuser(nom, args)
+            recu.set()
+            self.assertTrue(suite.wait(3))
+            return resultat
+
+        with patch.object(boucle, "_refuse", attendre):
+            with self._en_attente(session, "/copie-exacte fiche.txt\nA") as (q, f):
+                self._choisir(q, "allow-always")
+                try:
+                    self.assertTrue(recu.wait(3))
+                    self.prompt(session, "/annuler-copie fiche.txt")
+                finally:
+                    suite.set()
+                self.assertEqual("cancelled", f.result(3)["stopReason"])
+        self.assertFalse(self.serveur.sessions[session].auto)
+        self.assertFalse((self.dossier / "fiche.txt").exists())
+
+    def teste_copie_exacte_accord_auto_apres_retrait_et_remplacement_identique(self):
+        session, boucle = self._conversation(["FIN: inutilisé"])
+        texte = "/copie-exacte a.txt\nA"
+        with self._en_attente(session, texte) as (avant, f):
+            with self._en_attente(session, texte) as (apres, g):
+                self._choisir(avant, "allow-always")
+                self.assertEqual("cancelled", f.result(3)["stopReason"])
+                self.assertFalse(g.done())
+                self._choisir(apres, "reject-once")
+                self.assertEqual("refusal", g.result(3)["stopReason"])
+        self.assertFalse(self.serveur.sessions[session].auto)
+        self.assertFalse((self.dossier / "a.txt").exists())
+        self.assertFalse(boucle.modele.prieres)
+
+    def teste_copie_exacte_octets_au_seuil_et_absence_de_droits(self):
+        session, boucle = self._conversation(["FIN: inutilisé"])
+        self.serveur.sessions[session].auto.add("ecrire")
+        texte = "/copie-exacte x.txt\nA "
+        boucle.seuil_debordement = len(texte)
+        self.assertEqual("end_turn", self.prompt(session, texte)["stopReason"])
+        self.assertEqual(b"A ", (self.dossier / "x.txt").read_bytes())
+        self.assertEqual("refusal", self.prompt(session, texte + " ")["stopReason"])
+        boucle.harnais.golem.inscription.permissions.remove("ecrire")
+        self.assertEqual("refusal", self.prompt(session, texte.replace("A ", "B"))["stopReason"])
+        self.assertEqual(b"A ", (self.dossier / "x.txt").read_bytes())
+        self.assertFalse(boucle.modele.prieres)
+
     def teste_un_outil_est_annonce_une_fois_avec_sa_cible(self):
         session = self._ouvrir_ecriture()
         with self._en_attente(session) as (demande, futur):

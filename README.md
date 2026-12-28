@@ -30,15 +30,34 @@ Avec `--serve`, Golem demande au client de confirmer une écriture, une commande
 
 Après deux minutes sans réponse, la même question reste ouverte. Tu peux encore accepter ou refuser tant que le client reste connecté. Annuler la demande en cours ou fermer la connexion interrompt les confirmations en attente. Golem ne mémorise aucune décision pour la prochaine connexion.
 
-Si tu envoies un autre message pendant une demande d’écriture, Golem vérifie la proposition avant d’écrire. Cette vérification peut ajouter un appel au modèle avec les nouveaux messages de la même session. Si le modèle propose un autre fichier ou un autre contenu, si la vérification échoue ou si un nouveau message arrive entre-temps, Golem suspend l’écriture. Il faudra alors la redemander. Le modèle peut mal comprendre une correction. Pour empêcher une écriture en attente, refuse-la explicitement dans l’éditeur.
+Dans le dialogue libre, si tu envoies un autre message pendant une demande d’écriture, Golem vérifie la proposition avant d’écrire. Cette vérification peut ajouter un appel au modèle avec les nouveaux messages de la même session. Si le modèle propose un autre fichier ou un autre contenu, si la vérification échoue ou si un nouveau message arrive entre-temps, Golem suspend l’écriture. Il faudra alors la redemander. Le modèle peut mal comprendre une correction. Pour empêcher une écriture en attente, refuse-la explicitement dans l’éditeur.
 
 Certains éditeurs répondent automatiquement selon leurs réglages. Si tu veux décider toi-même, désactive l’approbation automatique dans ton éditeur.
+
+### Copier un texte exact dans un fichier
+
+Dans le dialogue d’un éditeur relié à Golem par `--serve`, envoie les deux lignes suivantes en **un seul message**.
+
+~~~text
+/copie-exacte fiche17.txt
+BLEU
+~~~
+
+La première ligne désigne le fichier. Tout ce qui suit le premier saut de ligne est le texte à écrire. Golem garde les espaces et les retours à la ligne reçus, sans ajouter de saut de ligne final. Le texte remplace tout le fichier. Utilise un chemin relatif dans le dossier de la session, sans lien symbolique. Choisis un fichier autre que `etat.json` et garde le dossier `.git` hors de la copie.
+
+Golem demande la permission habituelle, sauf si le choix pour cet outil vaut déjà pour la session. L’éditeur reçoit le chemin et le numéro de la demande. Le serveur ne transmet ni la commande ni sa valeur au modèle et ne les ajoute pas au fil de conversation. Après l’écriture, il relit les octets du fichier. Si le résultat est incertain, il te le signale sans recommencer.
+
+- Pour retirer la copie en attente, refuse la demande dans l’éditeur ou envoie `/annuler-copie fiche17.txt` avant que Golem engage l’écriture. Une fois la copie engagée, vérifie le fichier.
+- Pour corriger le texte, renvoie la commande complète avec le même chemin. Elle remplace la copie encore en attente. L’ancien bouton ne peut plus autoriser le nouveau contenu. Les autres fichiers restent indépendants.
+- Une phrase ordinaire ne modifie pas une copie explicite. Tu peux poursuivre le dialogue pendant l’attente si ton éditeur le permet. Pour annuler, utilise toujours le refus ou la commande de retrait.
+
+La commande exige un seul bloc de texte, sans pièce jointe. Le texte doit être non vide et la commande entière doit tenir dans la limite de la session. Un remplacement trop long sur le même chemin retire la copie en attente sans écrire. Certains éditeurs traitent les commandes commençant par une barre oblique ou modifient les espaces avant l’envoi. La vérification porte sur ce que le serveur reçoit.
 
 ## Continuité
 
 Avec `--serve`, les demandes de confirmation restent immédiates. Le texte de la réponse arrive après vérification. Si la réponse est vide ou si Golem ne peut pas vérifier le résultat annoncé, il explique le refus. Ton message reste dans le fil de la session avec cette explication. Le texte écarté ne fait pas partie du fil.
 
-Dans une même session de l’éditeur, Golem transmet tes messages au modèle dans leur ordre d’arrivée, même si une réponse se fait attendre. Par exemple, si tu retires une date puis demandes de remplir un calendrier, le modèle reçoit ta correction avec la demande, sans attendre de t’avoir répondu. Si un appel au modèle échoue, ta consigne peut rester dans le fil sans réponse. Golem ne relance pas la tâche.
+Dans une même session de l’éditeur, Golem transmet tes messages de dialogue libre au modèle dans leur ordre d’arrivée, même si une réponse se fait attendre. Par exemple, si tu retires une date puis demandes de remplir un calendrier, le modèle reçoit ta correction avec la demande, sans attendre de t’avoir répondu. Si un appel au modèle échoue, ta consigne peut rester dans le fil sans réponse. Golem ne relance pas la tâche.
 
 Les échanges peuvent rester disponibles au-delà de douze réponses. Cet historique reste en mémoire pendant la session. Une nouvelle session repart sans lui, même dans le même dossier.
 
