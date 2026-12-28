@@ -926,6 +926,7 @@ class RapportBoucle:
     avis: Optional[str] = None  # explication publique, distincte du diagnostic technique
     historique_incomplet: bool = False
     envoi_incertain: bool = False
+    reponse_ecartee: bool = False
 
 
 @dataclass
@@ -1145,6 +1146,7 @@ class _Execution:
     rang: Optional[int] = None
     historique_incomplet: bool = False
     consigne_ecartee: bool = False
+    fil_salon: Optional[list[dict]] = None
 
     def ajuster(self, messages: list[dict], debut_tache: int, limite: int) -> bool:
         """Faire place à la tâche et à toutes ses observations, sans trou dans le passé."""
@@ -1403,7 +1405,8 @@ class BoucleAgent:
     def tourner(self, tache: str, *, ephemere: bool = False,
                 conserver_demande: bool = False, rang_demande: Optional[int] = None,
                 precedentes: Optional[dict[int, str]] = None,
-                operation: Optional[str] = None) -> RapportBoucle:
+                operation: Optional[str] = None,
+                fil_salon: Optional[list[dict]] = None) -> RapportBoucle:
         """Faire tourner la boucle sur une tâche, jusqu'à FIN ou à l'échec.
 
         Quand `ephemere=True` (ex. `/btw`), la boucle lit le fil principal en
@@ -1427,7 +1430,8 @@ class BoucleAgent:
         if golem.statut == StatutGolem.FORME:
             golem.activer()  # la mission est le Nom qui active le golem
 
-        execution = _Execution(tache, conserver_demande=conserver_demande and not ephemere)
+        execution = _Execution(tache, conserver_demande=conserver_demande and not ephemere,
+                               fil_salon=fil_salon)
         if execution.conserver_demande and not self.retrait_actif:
             execution.rang = rang_demande
         jeton = self._execution.set(execution)
@@ -1439,7 +1443,7 @@ class BoucleAgent:
                 rapport.envoi_incertain = True
                 return rapport
             rapport = self._tourner(execution, ephemere, precedentes or {})
-            if rapport.envoi_incertain:
+            if rapport.envoi_incertain or (rapport.outil_appele and not rapport.termine):
                 self.suspendre_envoi(saisie)
             return rapport
         finally:
@@ -1453,8 +1457,10 @@ class BoucleAgent:
         # Le verrou ne traverse ni l'appel au modèle ni l'attente de l'utilisateur.
         with self._verrou_fil:
             if execution.rang is None:
-                fil = list(self._fil)
-                decalage = False
+                fil = list(self._fil if execution.fil_salon is None else execution.fil_salon)
+                decalage = fil != self._fil
+                if decalage:
+                    systeme += _SANS_REPONSE
             else:
                 historique = self._historique_session
                 fil, execution.historique_incomplet, decalage, sans_reponse = historique.avant(
@@ -1467,7 +1473,8 @@ class BoucleAgent:
                     systeme += _LACUNE
             parallele = (not ephemere and self._en_cours > 0
                          and getattr(self.modele, "_persistant", False))
-            recharger = not ephemere and self._en_cours == 0 and self._recharger_fil
+            recharger = (not ephemere and self._en_cours == 0 and
+                         (self._recharger_fil or (decalage and getattr(self.modele, "_persistant", False))))
             if not ephemere:
                 self._en_cours += 1
             if recharger:
@@ -1541,7 +1548,7 @@ class BoucleAgent:
                             f"{resultat.pression_avant} -> {reduction.pression(messages)}"
                         )
                 contexte = sum(len(str(m.get("content", ""))) for m in messages)
-                if execution.conserver_demande and contexte > self.seuil_debordement:
+                if (execution.conserver_demande or execution.fil_salon is not None) and contexte > self.seuil_debordement:
                     avis = ("Le contexte dépasse la limite de la session. "
                             "La suite n’a pas été envoyée au modèle.")
                     if execution.observations:
@@ -1666,7 +1673,8 @@ class BoucleAgent:
         motifs = " ; ".join(verdict.motifs)
         self._journaler(f"[tour {tour}] la fin est refusée : {motifs}")
         rapport = self._echouer(tour, f"capteur : {motifs}", "yesod")
-        if execution.conserver_demande:
+        rapport.reponse_ecartee = True
+        if execution.conserver_demande or execution.fil_salon is not None:
             raison = ("le modèle a renvoyé une réponse vide" if not texte
                       else "le résultat annoncé n’a pas pu être vérifié")
             avis = f"Réponse écartée car {raison}. Aucun renvoi automatique."
@@ -1674,7 +1682,13 @@ class BoucleAgent:
                 avis += " Une action a pu avoir lieu. Vérifie le résultat avant toute nouvelle tentative."
             # Conserver ce que la personne a dit et ce qui lui est effectivement
             # signalé. La réponse refusée ne doit pas revenir via le modèle.
-            self._garder(execution.tache, avis, reconstruire=True)
+            if execution.fil_salon is None:
+                self._garder(execution.tache, avis, reconstruire=True)
+            elif not ephemere and getattr(self.modele, "_persistant", False):
+                # Le salon garde le message et l’avis à part du fil validé.
+                # Le processus qui vient de produire le rejet doit les relire.
+                with self._verrou_fil:
+                    self._recharger_fil = True
             rapport.avis = avis
         return rapport
 

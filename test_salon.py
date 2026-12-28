@@ -12,7 +12,7 @@ from unittest.mock import call, patch
 import commandes
 import config
 from noyau import HarnaisKabbalistique, Inscription
-from runtime import BoucleAgent, ModeleAPI, ModeleSimule, Outils
+from runtime import BoucleAgent, Capteur, ModeleAPI, ModeleSimule, Outils
 from ui import TEXTUAL, GolemConversation
 
 if TYPE_CHECKING or TEXTUAL:
@@ -293,6 +293,58 @@ class TestSalon(unittest.IsolatedAsyncioTestCase):
             self.refus(0, "effet|déjà agi")
             self.saisir("/copy")
             self.copie.assert_called_once_with("a")
+
+    async def test_rejet_explique_sans_oublier_le_message_humain(self):
+        source = "La carte doit rester à Brest."
+        correctif = "Correction. La carte va à Lorient."
+        suite = "Où va la carte ?"
+        for texte in ("", "Livré dans fausse-annonce.txt"):
+            for chemin in ([], ["/new", "/resume"], ["/compress 0", "/new", "/resume"]):
+                with self.subTest(texte=texte, chemin=chemin):
+                    async with self.discussion("FIN: Bien reçu.", "FIN: " + texte, "FIN: Lorient"):
+                        self.boucle.capteur = Capteur(self.data)
+                        self.saisir(source, correctif)
+                        rejet = self.app._historique_salon[-1]
+                        self.assertEqual(rejet["type"], "inacheve")
+                        self.assertIn("écartée", rejet.get("avis", ""))
+                        self.assertNotIn("fausse-annonce", rejet["avis"])
+                        self.saisir("/copy")
+                        self.copie.assert_called_once_with("Bien reçu.")
+                        self.saisir(*(s + " " + self.sid if s == "/resume" else s for s in chemin))
+                        self.saisir(suite)
+                        self.assertEqual(len(self.modele.prieres), 3)
+                        recu = self.modele.prieres[2]
+                        self.assertNotIn("fausse-annonce", str(recu))
+                        self.assertNotIn("fausse-annonce", str(self.boucle._fil))
+                        self.assertEqual([x["content"] for x in recu if x["role"] == "user"],
+                                         ([] if "/compress 0" in chemin else [source]) + [correctif, suite])
+                        self.assertEqual(recu[-2], {"role": "assistant", "content": rejet["avis"]})
+                        self.saisir("/copy")
+                        self.copie.assert_called_with("Lorient")
+
+    async def test_rejet_ephemere_et_autre_salon_restent_separes(self):
+        async with self.discussion("FIN: ", "FIN: ", "FIN: autre", "FIN: retour"):
+            self.saisir("Ma destination est Blois", "/btw Tours ?", "/new", "Autre")
+            self.reception(2, "Autre")
+            self.saisir("/resume " + self.sid, "Ma destination ?")
+            recu = self.modele.prieres[-1]
+            self.assertNotIn("Tours ?", str(recu))
+            self.assertNotIn("Autre", str(recu))
+            self.assertIn("Ma destination est Blois", str(recu))
+
+    async def test_rejet_puis_relance_sans_dupliquer_la_demande(self):
+        async with self.discussion("FIN:", "FIN: accord", "FIN: suite"):
+            self.saisir("Demande corrigée", "/retry")
+            self.reception(1, "Demande corrigée")
+            self.saisir("/new", "/resume " + self.sid, "Suite")
+            self.reception(2, "Demande corrigée", "accord", "Suite")
+
+    async def test_rejet_un_fragment_brut_ne_devient_pas_visible(self):
+        async with self.discussion():
+            flux = self.app.query_one("#flux-direct")
+            self.app._sur_delta("FIN: Résultat confidentiel non vérifié")
+            await self.pilot.pause()
+            self.assertNotIn("confidentiel", str(flux.render()))
 
     async def test_remise_unique_en_cas_de_panne_et_apres_reprise(self):
         depots = []

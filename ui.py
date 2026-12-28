@@ -143,6 +143,9 @@ def analyser_journal(ligne: str) -> dict | None:
     if not match:
         return None
     tour, reste = match.groups()
+    if reste.startswith("la fin est refusée") or reste == AVIS_DOUBLON:
+        # Le rapport traduira le diagnostic en un seul avis vérifié.
+        return None
     if (reste.startswith("demande au modèle")
             or reste.startswith("le modèle répond")
             or reste.startswith("fin acceptée")):
@@ -1508,6 +1511,9 @@ class GolemConversation(App):
                 f"[{p['text']}]{escape(entree['texte'])}[/]\n"
             )
         elif kind == "inacheve":
+            if entree.get("avis"):
+                salon.write(f"\n[{p['err']}]✗[/] {escape(entree['avis'])}\n")
+                return
             salon.write(
                 f"\n[{p['err']}][b]✗[/b] La course n'a pas abouti[/] "
                 f"[{p['muted']}]({entree['tours']} tours)[/]\n"
@@ -1605,6 +1611,16 @@ class GolemConversation(App):
         if empreinte_demande(texte) in self.boucle.envois_incertains():
             self._ajouter_entree({"type": "note", "texte": AVIS_DOUBLON})
             return
+        origine = next((i for i, e in self._demandes() if e is demande), None)
+        if demande is not None and origine is None:
+            self._ajouter_entree({"type": "note", "texte": "Demande introuvable dans ce salon. Rien envoyé."})
+            return
+        try:
+            fil = _cmd.fil_du_salon(self._historique_salon, self.boucle._fil,
+                                    self._positions_fil, origine)
+        except ValueError as exc:
+            self._ajouter_entree({"type": "note", "texte": str(exc)})
+            return
         if demande is not None:
             # Un arrêt brutal peut précéder le bilan, y compris pendant une relance.
             avant = demande.get("relance_sure", True)
@@ -1627,10 +1643,10 @@ class GolemConversation(App):
         self._debut_tour = time.monotonic()
         self._texte_etat("réfléchit…")
         if self.is_headless:
-            self._tourner(prompt_eff, ephemere=ephemere, demande=demande)
+            self._tourner(prompt_eff, ephemere=ephemere, demande=demande, fil=fil)
         else:
             self._worker_tour = self.run_worker(
-                functools.partial(self._tourner, prompt_eff, ephemere=ephemere, demande=demande),
+                functools.partial(self._tourner, prompt_eff, ephemere=ephemere, demande=demande, fil=fil),
                 thread=True,
                 exclusive=True,
             )
@@ -2700,11 +2716,13 @@ class GolemConversation(App):
             self._texte_etat("échec mise à jour")
             self.query_one("#saisie", TextArea).focus()
 
-    def _tourner(self, texte: str, *, ephemere: bool = False, demande: dict | None = None) -> None:
+    def _tourner(self, texte: str, *, fil: list[dict] | None = None, ephemere: bool = False,
+                 demande: dict | None = None) -> None:
         """Le tour complet de la boucle, hors thread principal."""
         try:
             operation = demande.get("texte") if demande is not None else None
-            rapport = self.boucle.tourner(texte, ephemere=ephemere, operation=operation)
+            rapport = self.boucle.tourner(texte, ephemere=ephemere, operation=operation,
+                                          fil_salon=fil if fil is not None else list(self.boucle._fil))
         except ModeleError as exc:
             self._emettre(self._clore_tour, None, f"échec : {exc}", ephemere, demande)
             return
@@ -2743,7 +2761,8 @@ class GolemConversation(App):
         elif rapport is not None:
             if demande is not None:
                 demande["relance_sure"] = not (rapport.outil_appele or rapport.envoi_incertain)
-            self._ecrire_rapport(rapport, ephemere=ephemere)
+            origine = next((i for i, e in self._demandes() if e is demande), None)
+            self._ecrire_rapport(rapport, ephemere=ephemere, origine=origine)
             self._persister()
             self._texte_etat(f"prêt · {duree_totale:.1f}s · {datetime.now():%H:%M}")
         else:
@@ -2766,11 +2785,11 @@ class GolemConversation(App):
             self._traitement_file = False
 
     def _sur_delta(self, morceau: str) -> None:
-        """Reçoit un morceau de réponse en direct depuis le fil du modèle."""
-        if not morceau:
+        """L'avancement est visible immédiatement, le texte après vérification."""
+        if not morceau or self._tampon_flux:
             return
         try:
-            self._emettre(self._afficher_delta, morceau)
+            self._emettre(self._afficher_delta, "Réception en cours…")
         except Exception:
             pass
 
@@ -2805,13 +2824,16 @@ class GolemConversation(App):
         except Exception:
             pass
 
-    def _ecrire_rapport(self, rapport, *, ephemere: bool = False) -> None:
+    def _ecrire_rapport(self, rapport, *, ephemere: bool = False,
+                        origine: int | None = None) -> None:
         """La réponse de Golem avec son rond violet, rendue proprement."""
         if rapport.termine:
             reponse = (rapport.reponse or "(réponse vide)").strip()
             self._derniere_reponse = reponse
             self._stats_chars_out += len(reponse)
             entree: dict[str, Any] = {"type": "reponse", "texte": reponse}
+            if origine is not None:
+                entree["origine"] = origine
             if ephemere:
                 entree["ephemere"] = True
             else:
@@ -2821,6 +2843,10 @@ class GolemConversation(App):
         else:
             self._ajouter_entree({
                 "type": "inacheve",
+                "origine": origine,
+                "ephemere": ephemere,
+                "avis": rapport.avis,
+                "rejet": rapport.reponse_ecartee,
                 "tours": rapport.tours,
                 "debordement": bool(rapport.debordement),
                 "echec": str(getattr(rapport, "echec", "") or ""),

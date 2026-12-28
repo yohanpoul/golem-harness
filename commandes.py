@@ -248,6 +248,38 @@ def restaurer_fil(historique: list[dict], fil: list | None,
     return retenu, indices, incertain
 
 
+def fil_du_salon(historique: list[dict], fil: list[dict], positions: list[int],
+                 origine: Optional[int]) -> list[dict]:
+    """Joindre aux paires validées les messages restés sans réponse valable.
+
+    Seul le numéro de l'entrée relie une relance à sa demande. Ni un texte
+    identique, ni une question annexe ne clôt une autre demande du salon.
+    """
+    if len(positions) * 2 != len(fil):
+        raise ValueError("Impossible de retrouver les échanges du salon actif.")
+    paires = {pos: fil[2 * i:2 * i + 2] for i, pos in enumerate(positions)}
+    attentes: dict[int, tuple[int, str]] = {}
+    for pos, entree in enumerate(historique):
+        rang = entree.get("origine")
+        if (type(rang) is not int or not 0 <= rang < pos or rang == origine
+                or entree.get("ephemere")):
+            continue
+        if entree.get("type") == "reponse":
+            attentes.pop(rang, None)
+        elif entree.get("type") == "inacheve" and entree.get("rejet"):
+            avis = entree.get("avis")
+            if isinstance(avis, str) and avis:
+                attentes[rang] = pos, avis
+    for rang, (pos, avis) in attentes.items():
+        demande = historique[rang]
+        texte = demande.get("texte")
+        if (demande.get("type") == "utilisateur" and not demande.get("ephemere")
+                and isinstance(texte, str) and texte and analyser_commande_slash(texte) is None):
+            paires[pos] = [{"role": "user", "content": texte},
+                           {"role": "assistant", "content": avis}]
+    return [message for pos in sorted(paires) for message in paires[pos]]
+
+
 def suggerer_commandes(nom_inconnu: str) -> list[str]:
     """Propose jusqu'à 3 noms de commandes proches en cas de faute de frappe."""
     cles = sorted(_PAR_NOM.keys())

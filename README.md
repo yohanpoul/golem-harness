@@ -32,6 +32,10 @@ Dans le chat du terminal, Golem enregistre le départ possible d’un message av
 
 Cette protection reconnaît le texte identique. Une reformulation, un salon neuf ou une autre connexion à l’éditeur peuvent répéter une action. Avec `--serve`, la protection vaut dans la session en cours. Elle ne permet pas de savoir si le fournisseur a traité ou facturé une demande interrompue.
 
+### Retrouver la demande après une réponse écartée
+
+Dans le chat du terminal, tu vois l’avancement pendant la réception. Le texte arrive après vérification. Si la réponse est vide ou si Golem ne peut pas vérifier son résultat, il explique le refus. Ton message reste disponible avec cet avis, y compris si tu reprends le salon. Une réponse écartée ne prend pas la place de la dernière réponse valide pour `/copy`. Une relance autorisée reprend la demande une seule fois.
+
 ### Confirmer une action dans un éditeur
 
 Avec `--serve`, Golem demande au client de confirmer une écriture, une commande ou une tâche déléguée. Vérifie la cible et l’action proposées. Tu peux accepter ou refuser une fois, ou appliquer ton choix à toutes les utilisations de cet outil dans cette session. Une lecture déjà autorisée peut continuer pendant l’attente.

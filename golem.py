@@ -356,7 +356,7 @@ def _discuter(
                 os.execv(sys.executable, [sys.executable, *sys.argv])
             continue
         try:
-            rapport = boucle.tourner(texte)
+            rapport = boucle.tourner(texte, conserver_demande=True)
         except ModeleError as exc:
             print(f"[échec] le modèle n'a pas répondu : {exc}\n")
             continue
@@ -409,6 +409,8 @@ def _afficher_rapport(rapport, titre: str = "rapport") -> None:
     print(f"\n[{titre}]")
     if rapport.termine:
         print(f"  terminé en {rapport.tours} tour(s) ; réponse : {rapport.reponse}")
+    elif getattr(rapport, "avis", None):
+        print(f"  {rapport.avis}")
     else:
         print(f"  non terminé ({rapport.tours} tours) ; échec : {rapport.echec}")
         if rapport.debordement:
@@ -849,7 +851,7 @@ def principal(argv: list[str] | None = None) -> int:
                 effort=args.effort,
                 base_url=args.base_url or "",
             )
-        rapport = boucle.tourner(args.tache)
+        rapport = boucle.tourner(args.tache, conserver_demande=True)
     except ModeleError as exc:
         print(f"[échec] le modèle n'a pas répondu : {exc}")
         return 1
