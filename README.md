@@ -78,6 +78,10 @@ Autoriser une délégation permet de confier la tâche. Si celle-ci doit écrire
 
 Après deux minutes sans réponse, la même question reste ouverte. Tu peux encore accepter ou refuser tant que le client reste connecté. Annuler la demande en cours ou fermer la connexion interrompt les confirmations en attente. Golem ne mémorise aucune décision pour la prochaine connexion.
 
+Si tu annules dans l’éditeur, Golem contrôle encore ton arrêt avant de commencer à créer le dossier ou à écrire le fichier. Une écriture déjà engagée peut se terminer, y compris dans une tâche déléguée ou avec la commande de copie exacte. Golem en avertit l’éditeur. **Vérifie le fichier**, même si l’éditeur affiche seulement « annulé ».
+
+Après une telle interruption ou une copie dont le résultat reste incertain, Golem suspend le renvoi de la même demande dans cette conversation. Tu peux toujours poser une autre question. Une reformulation ou une nouvelle conversation peut répéter l’action. Cette protection concerne l’outil d’écriture de Golem. Une commande lancée dans le terminal peut aussi modifier des fichiers.
+
 Dans le dialogue libre, si tu envoies un autre message pendant une demande d’écriture, Golem vérifie la proposition avant d’écrire. Cette vérification peut ajouter un appel au modèle avec les nouveaux messages de la même session. Si le modèle propose un autre fichier ou un autre contenu, si la vérification échoue ou si un nouveau message arrive entre-temps, Golem suspend l’écriture. Il faudra alors la redemander. Le modèle peut mal comprendre une correction. Pour empêcher une écriture en attente, refuse-la explicitement dans l’éditeur.
 
 Certains éditeurs répondent automatiquement selon leurs réglages. Si tu veux décider toi-même, désactive l’approbation automatique dans ton éditeur.

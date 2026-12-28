@@ -849,6 +849,234 @@ class TestACP(unittest.TestCase):
                 if not futur.done():
                     self.traite("session/cancel", {"sessionId": session})
 
+    def teste_annulation_avant_le_premier_geste_de_fichier(self):
+        offre = 'OUTIL: ecrire {"chemin":"notes/x.txt","contenu":"A"}'
+        for texte in ("Écris A.", "/copie-exacte notes/x.txt\nA"):
+            with self._cas("copie" if texte.startswith("/") else "libre"):
+                session, boucle = self._conversation([offre, offre, "FIN: fait"])
+                agir = boucle.outils.appeler
+
+                def interrompre(nom, args):
+                    self.traite("session/cancel", {"sessionId": session})
+                    return agir(nom, args)
+
+                with patch.object(boucle.outils, "appeler", interrompre):
+                    with self._en_attente(session, texte) as (q, f):
+                        self._choisir(q, "allow-always")
+                        self.assertEqual("cancelled", f.result(3)["stopReason"])
+                self.assertFalse((self.dossier / "notes").exists())
+                self.assertFalse(self.serveur.sessions[session].auto)
+                self.assertFalse(self.fragments())
+                with self._en_attente(session, texte) as (q, f):
+                    self._choisir(q, "allow-once")
+                    self.assertEqual("end_turn", f.result(3)["stopReason"])
+                self.assertEqual("A", (self.dossier / "notes/x.txt").read_text())
+
+    def teste_annulation_apres_effet_signale_le_geste_et_protege_le_renvoi(self):
+        for copie in (False, True):
+            for perdu in (False, True):
+                with self._cas(f"{copie}-{perdu}"):
+                    session = self._ouvrir_ecriture()
+                    boucle = self.serveur.sessions[session].boucle
+                    texte = "/copie-exacte geste.txt\nbonjour" if copie else "Écris bonjour."
+                    agir = boucle.outils.appeler
+
+                    def interrompre(nom, args):
+                        resultat = agir(nom, args)
+                        self.traite("session/cancel", {"sessionId": session})
+                        if perdu:
+                            raise OSError("retour perdu")
+                        return resultat
+
+                    with patch.object(boucle.outils, "appeler", interrompre):
+                        with self._en_attente(session, texte) as (q, f):
+                            self._choisir(q, "allow-always")
+                            self.assertEqual("cancelled", f.result(3)["stopReason"])
+                    cartes = [json.loads(e).get("params", {}).get("update", {}) for e in self.envois]
+                    outil, = [c for c in cartes if c.get("kind") == "edit"]
+                    self.assertEqual(q["params"]["toolCall"]["toolCallId"], outil["toolCallId"])
+                    self.assertEqual("failed" if perdu else "completed", outil["status"])
+                    self.assertIn("annul", self.fragments()[-1])
+                    self.assertIn("écriture", self.fragments()[-1])
+                    if perdu:
+                        self.assertIn("confirm", self.fragments()[-1])
+                    self.assertEqual("bonjour", (self.dossier / "geste.txt").read_text())
+                    self.assertEqual("refusal", self.prompt(session, texte)["stopReason"])
+                    self.assertIn("doublon", self.fragments()[-1])
+                    self.assertEqual(int(not copie), len(boucle.modele.prieres))
+                    self.assertEqual("end_turn", self.prompt(
+                        session, "/copie-exacte geste.txt\nbonjour ")["stopReason"])
+                    self.assertEqual("bonjour ", (self.dossier / "geste.txt").read_text())
+
+    def teste_annulation_pendant_le_retour_du_modele_protege_avant_la_fin_du_tour(self):
+        session = self._ouvrir_ecriture()
+        boucle = self.serveur.sessions[session].boucle
+        prier = boucle.modele.prier
+        entree, suite = threading.Event(), threading.Event()
+
+        def repondre(messages):
+            texte = prier(messages)
+            if len(boucle.modele.prieres) == 2:
+                entree.set()
+                self.assertTrue(suite.wait(3))
+            return texte
+
+        with patch.object(boucle.modele, "prier", repondre):
+            with self._en_attente(session) as (q, f):
+                self._choisir(q, "allow-once")
+                try:
+                    self.assertTrue(entree.wait(3))
+                    self.traite("session/cancel", {"sessionId": session})
+                    self.assertEqual("refusal", self.prompt(session)["stopReason"])
+                    self.assertIn("doublon", self.fragments()[-1])
+                    self.assertEqual(2, len(boucle.modele.prieres))
+                finally:
+                    suite.set()
+                self.assertEqual("cancelled", f.result(3)["stopReason"])
+        self.assertNotIn("terminé.", "".join(self.fragments()))
+        self.assertEqual(1, sum('"kind": "edit"' in e and '"status": "completed"' in e
+                                for e in self.envois))
+
+    def teste_une_copie_suspendue_ne_retire_pas_la_suivante(self):
+        session = self.ouvre()
+        autre = self.ouvre()
+        cible = self.dossier / "a.txt"
+        texte = "/copie-exacte a.txt\nBleu"
+        ouvrir = Path.open
+
+        def relecture(chemin, mode="r", *args, **kwargs):
+            if chemin == cible and mode == "rb":
+                self.traite("session/cancel", {"sessionId": session})
+            return ouvrir(chemin, mode, *args, **kwargs)
+
+        with patch.object(Path, "open", relecture):
+            with self._en_attente(session, texte) as (q, f):
+                self._choisir(q, "allow-once")
+                self.assertEqual("cancelled", f.result(3)["stopReason"])
+        self.assertIn("Vérifie", self.fragments()[-1])
+        self.assertEqual(b"Bleu", cible.read_bytes())
+        with self._en_attente(session, texte + "\n") as (q, f):
+            with ThreadPoolExecutor(1) as pool:
+                try:
+                    rejet = pool.submit(self.prompt, session, texte)
+                    self.assertEqual("refusal", rejet.result(3)["stopReason"])
+                    self.assertIn("doublon", self.fragments()[-1])
+                    self._choisir(q, "allow-once")
+                    self.assertEqual("end_turn", f.result(3)["stopReason"])
+                finally:
+                    self.traite("session/cancel", {"sessionId": session})
+        self.assertEqual(b"Bleu\n", cible.read_bytes())
+        with self._en_attente(autre, texte) as (q, f):
+            self._choisir(q, "allow-once")
+            self.assertEqual("end_turn", f.result(3)["stopReason"])
+        self.assertEqual(b"Bleu", cible.read_bytes())
+
+    def teste_annuler_la_seconde_ecriture_ne_fait_pas_oublier_la_premiere(self):
+        session, boucle = self._conversation([
+            'OUTIL: ecrire {"chemin":"a.txt","contenu":"A"}',
+            'OUTIL: ecrire {"chemin":"b.txt","contenu":"B"}',
+            'OUTIL: lire {"chemin":"a.txt"}', "FIN: lu",
+        ])
+        self.serveur.sessions[session].auto.add("ecrire")
+        agir = boucle.outils.appeler
+
+        def ponctuel(nom, args):
+            resultat = agir(nom, args)
+            self.serveur.sessions[session].auto.discard("ecrire")
+            return resultat
+
+        with patch.object(boucle.outils, "appeler", ponctuel):
+            with self._en_attente(session, "Les deux.") as (q, f):
+                self.assertIn("b.txt", q["params"]["toolCall"]["title"])
+                self.traite("session/cancel", {"sessionId": session})
+                self.assertEqual("cancelled", f.result(3)["stopReason"])
+        self.assertIn("écriture", self.fragments()[-1])
+        self.assertEqual("A", (self.dossier / "a.txt").read_text())
+        self.assertFalse((self.dossier / "b.txt").exists())
+        self.assertEqual("refusal", self.prompt(session, "Les deux.")["stopReason"])
+        self.assertEqual(2, len(boucle.modele.prieres))
+        self.assertEqual("end_turn", self.prompt(session, "Lis le premier.")["stopReason"])
+        self.assertIn("OBSERVATION: A", dit(boucle.modele.prieres[-1]))
+
+    def teste_annulation_pendant_la_creation_du_dossier_est_un_geste_engage(self):
+        session = self.ouvre()
+        texte = "/copie-exacte notes/a.txt\nBleu"
+        creer = Path.mkdir
+
+        def interrompre(chemin, *args, **kwargs):
+            if chemin == self.dossier / "notes":
+                self.traite("session/cancel", {"sessionId": session})
+            return creer(chemin, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", interrompre):
+            with self._en_attente(session, texte) as (q, f):
+                self._choisir(q, "allow-always")
+                self.assertEqual("cancelled", f.result(3)["stopReason"])
+        self.assertEqual("Bleu", (self.dossier / "notes/a.txt").read_text())
+        self.assertIn("écriture", self.fragments()[-1])
+        self.assertEqual("refusal", self.prompt(session, texte)["stopReason"])
+        self.assertIn("ecrire", self.serveur.sessions[session].auto)
+
+    def teste_fermeture_ou_retrait_avant_le_geste_n_installe_pas_un_accord(self):
+        for cause in ("fermeture", "droit"):
+            with self._cas(cause):
+                session = self._ouvrir_ecriture()
+                boucle = self.serveur.sessions[session].boucle
+                agir = boucle.outils.appeler
+
+                def retirer(nom, args):
+                    if cause == "fermeture":
+                        self.serveur._fermer()
+                    else:
+                        boucle.harnais.golem.inscription.permissions.remove("ecrire")
+                    return agir(nom, args)
+
+                with patch.object(boucle.outils, "appeler", retirer):
+                    with self._en_attente(session) as (q, f):
+                        self._choisir(q, "allow-always")
+                        self.assertEqual("cancelled", f.result(3)["stopReason"])
+                self.assertFalse((self.dossier / "geste.txt").exists())
+                self.assertFalse(self.serveur.sessions[session].auto)
+
+    def teste_annulation_puis_perte_de_la_reponse_apres_ecriture(self):
+        session = self._ouvrir_ecriture()
+        boucle = self.serveur.sessions[session].boucle
+        prier = boucle.modele.prier
+
+        def repondre(messages):
+            if not boucle.modele.prieres:
+                return prier(messages)
+            self.traite("session/cancel", {"sessionId": session})
+            raise OSError("réponse perdue")
+
+        with patch.object(boucle.modele, "prier", repondre):
+            with self._en_attente(session) as (q, f):
+                self._choisir(q, "allow-once")
+                self.assertEqual("cancelled", f.result(3)["stopReason"])
+        self.assertIn("Vérifie", self.fragments()[-1])
+        self.assertEqual("refusal", self.prompt(session)["stopReason"])
+        self.assertEqual(1, len(boucle.modele.prieres))
+
+    def teste_copie_exacte_sans_confirmation_suspend_le_renvoi(self):
+        session = self.ouvre()
+        boucle = self.serveur.sessions[session].boucle
+        agir = boucle.outils.appeler
+        texte = "/copie-exacte a.txt\nBleu"
+
+        def incident(nom, args):
+            agir(nom, args)
+            raise OSError("retour perdu")
+
+        with patch.object(boucle.outils, "appeler", side_effect=incident) as appels:
+            with self._en_attente(session, texte) as (q, f):
+                self._choisir(q, "allow-always")
+                self.assertEqual("refusal", f.result(3)["stopReason"])
+            self.assertIn("non vérifiée", self.fragments()[-1])
+            self.assertEqual("refusal", self.prompt(session, texte)["stopReason"])
+            self.assertIn("doublon", self.fragments()[-1])
+            self.assertEqual(1, appels.call_count)
+        self.assertEqual(b"Bleu", (self.dossier / "a.txt").read_bytes())
+
     def teste_une_ecriture_sans_retour_est_signalee_sur_le_bon_appel(self):
         session = self._ouvrir_ecriture()
         boucle = self.serveur.sessions[session].boucle
@@ -868,7 +1096,9 @@ class TestACP(unittest.TestCase):
         outil, = [c for c in cartes if c.get("sessionUpdate") == "tool_call"]
         self.assertEqual(q["params"]["toolCall"]["toolCallId"], outil["toolCallId"])
         self.assertEqual("failed", outil["status"])
-        self.assertEqual(0, self.prompt(session)["tours"])
+        renvoi = self.prompt(session)
+        self.assertEqual(0, renvoi["tours"])
+        self.assertTrue({"maturation", "lettre", "reparations"}.issubset(renvoi))
 
     def teste_delegation_interruption_et_refus_permanent_dans_la_session(self):
         for action in ("annuler", "refuser"):

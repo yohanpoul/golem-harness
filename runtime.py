@@ -43,7 +43,7 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -934,9 +934,26 @@ class RetourOutil(str):
         return retour
 
 
+_avant_fichier: ContextVar[Optional[Callable[[Path, str], None]]] = ContextVar(
+    "avant_fichier", default=None)
+
+
+@contextmanager
+def au_debut_ecriture(verifier: Callable[[Path, str], None]):
+    """Dernier contrôle du client dans ce seul appel, avant même la création du dossier."""
+    jeton = _avant_fichier.set(verifier)
+    try:
+        yield
+    finally:
+        _avant_fichier.reset(jeton)
+
+
 def ecrire_texte(racine: Path, chemin: str, contenu: str) -> RetourOutil:
     """Confirmer le retour de l'écriture et sa taille sans relire le contenu."""
     fichier = (racine / chemin).resolve()
+    verifier = _avant_fichier.get()
+    if verifier is not None:
+        verifier(fichier, contenu)
     fichier.parent.mkdir(parents=True, exist_ok=True)
     taille = len(contenu.replace("\n", os.linesep).encode("utf-8"))
     transmis = fichier.write_text(contenu, encoding="utf-8")

@@ -47,7 +47,7 @@ from uuid import uuid4
 
 from copie_exacte import Copie, commande_copie, decrire_texte
 from noyau import StatutGolem
-from runtime import Interruption
+from runtime import AVIS_DOUBLON, Interruption, au_debut_ecriture, empreinte_demande
 
 # La version du protocole parlée par `initialize`. Zed en attend 1.
 PROTOCOL_VERSION = 1
@@ -102,10 +102,23 @@ class _Demande:
     non_transmise: bool = False
 
 
+@dataclass(eq=False)
+class _Suivi:
+    """Une demande du client peut comprendre plusieurs écritures, même déléguées."""
+    empreinte: str = ""
+    appel: Optional[str] = None
+    incertain: bool = False
+
+
+def _empreinte_copie(copie: Copie) -> str:
+    # La commande est distincte du texte libre. Les blancs finaux comptent.
+    return "copie:" + empreinte_demande(f"{copie.chemin}\n{copie.contenu}")
+
+
 class Session:
     """Une conversation : sa boucle, son état, ce qu'elle a déjà dit."""
 
-    def __init__(self, identifiant: str, boucle, chemin_etat: Path):
+    def __init__(self, identifiant: str, boucle, chemin_etat: Path, etat=None):
         self.identifiant = identifiant
         self.boucle = boucle
         self.chemin_etat = chemin_etat
@@ -113,6 +126,11 @@ class Session:
         self.tour = threading.local()
         self.annulation = threading.Event()
         self.verrou = threading.Lock()
+        # Le signal et les engagements sont ordonnés sous le même verrou bref.
+        # Annuler ne doit jamais attendre le retour du système de fichiers.
+        self._etat = etat if etat is not None else threading.Lock()
+        self.engages: set[_Suivi] = set()
+        self.suspendues: set[str] = set()
         self.actifs: dict[int, _Demande] = {}
         self.recus: deque[tuple[int, str]] = deque()
         self.taille = 0
@@ -129,6 +147,11 @@ class Session:
         if copie is None or not copie.chemin:
             return copie
         with self.verrou:
+            if copie.contenu is not None:
+                empreinte = _empreinte_copie(copie)
+                with self._etat:
+                    if empreinte in self.suspendues:
+                        return Copie(erreur=AVIS_DOUBLON)
             cible = self.racine / copie.chemin
             ancienne = self.copies.pop(cible, None)
             if ancienne is not None:
@@ -160,11 +183,23 @@ class Session:
     def repond(self) -> bool:
         return bool(self.actifs or self.copies)
 
-    def entrer(self, rang: int, texte: str) -> None:
+    def entrer(self, rang: int, texte: str) -> bool:
         """Retenir les consignes qui se chevauchent dès réception, même sans réponse."""
         with self.verrou:
             if rang in self.actifs:
-                return
+                return True
+            # Un renvoi suspendu ne doit pas non plus entrer dans le réexamen
+            # d'une autre demande qui attend encore une confirmation.
+            with self._etat:
+                verifier = bool(self.suspendues)
+            if verifier:
+                try:
+                    empreinte = empreinte_demande(texte)
+                except UnicodeEncodeError:
+                    empreinte = ""  # Laisser le traitement habituel signaler l'erreur.
+                with self._etat:
+                    if empreinte in self.suspendues:
+                        return False
             if self.actifs:
                 self.recus.append((rang, texte))
                 self.taille += len(texte)
@@ -173,6 +208,7 @@ class Session:
                     self.taille -= len(morceau)
                     self.ecarte = max(self.ecarte, ancien)
             self.actifs[rang] = _Demande(texte, self.annulation)
+            return True
 
     def precedentes(self, rang: int) -> Callable[[], dict[int, str]]:
         """Relire les refus et les annulations au moment de composer le dialogue."""
@@ -303,10 +339,11 @@ class ServeurACP:
                         identifiant, {"sessionId": cible})
                 if rang is None:
                     copie = session.recevoir_copie(parametres)
-                if copie is not None:
-                    resultat = self._copier(session, copie, annulation)
-                else:
-                    resultat = self._prompt(session, parametres, annulation, rang)
+                with self._suivre(session, annulation or session.annulation) as signal:
+                    if copie is not None:
+                        resultat = self._copier(session, copie, signal)
+                    else:
+                        resultat = self._prompt(session, parametres, signal, rang)
             elif methode == "session/cancel":
                 self._annuler(parametres)
                 return None
@@ -340,7 +377,7 @@ class ServeurACP:
         dossier = Path(parametres.get("cwd") or ".").expanduser()
         # Un client qui se reconnecte peut encore détenir l'identifiant précédent.
         session = Session(uuid4().hex,
-                          self._construire(dossier), dossier / "etat.json")
+                          self._construire(dossier), dossier / "etat.json", self._etat)
         # Brancher une seule fois, même si plusieurs demandes se chevauchent.
         session.boucle.brancher(
             journal=self._ecoute_journal(session),
@@ -355,21 +392,50 @@ class ServeurACP:
                         f"({dossier})")
         return {"sessionId": session.identifiant}
 
+    @contextmanager
+    def _suivre(self, session: Session, signal: threading.Event):
+        suivi = session.tour.suivi = _Suivi()
+        annule = False
+        try:
+            yield signal
+        except Annulation:
+            annule = True
+        finally:
+            session.tour.ecriture = None
+            with self._etat:
+                session.engages.discard(suivi)
+                annule = annule or signal.is_set()
+                # La boucle ordinaire traite déjà les pertes de retour hors annulation.
+                copie_incertaine = suivi.incertain and suivi.empreinte.startswith("copie:")
+                if suivi.empreinte and (annule or copie_incertaine):
+                    session.suspendues.add(suivi.empreinte)
+        if annule:
+            if suivi.empreinte:
+                avis = "Tour annulé. Une écriture était déjà engagée."
+                if suivi.incertain or suivi.appel:
+                    avis += " Son résultat n’a pas pu être confirmé."
+                self._message(session, avis + " Vérifie le fichier avant de poursuivre.")
+            raise Annulation()
+
+    def _message(self, session: Session, texte: str) -> None:
+        self.notifier(session.identifiant, {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": texte},
+        })
+
     def _copier(self, session: Session, copie: Copie, annulation) -> dict:
         """Une commande explicite ne passe ni dans le fil du modèle, ni dans ses relances."""
         def repondre(texte, raison="refusal"):
-            self.notifier(session.identifiant, {
-                "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": texte},
-            })
+            session.verifier_annulation()
+            self._message(session, texte)
             return {"stopReason": raison, "tours": 0}
 
+        session.tour.annulation = annulation or session.annulation
         if copie.erreur:
             return repondre(copie.erreur)
         if copie.contenu is None:
             return repondre(f"Copie retirée pour {copie.chemin}.", "end_turn")
 
-        session.tour.annulation = annulation or session.annulation
         session.tour.copie = copie
         try:
             session.verifier_annulation()
@@ -395,15 +461,17 @@ class ServeurACP:
                     attendu = copie.contenu.encode("utf-8")
                     with cible.open("rb") as fichier:
                         conforme = fichier.read(len(attendu) + 1) == attendu
+                except Annulation:
+                    raise
                 except Exception:
                     conforme = False
-            self.notifier(session.identifiant, {
+            self._etat_outil(session, {
                 "sessionUpdate": "tool_call", "toolCallId": session.tour.appel,
                 "kind": "edit", "status": "completed" if conforme else "failed",
                 "title": f"Copie exacte dans {copie.chemin}",
             })
             if not conforme:
-                return repondre("Copie non vérifiée. Vérifie le fichier avant de réessayer.")
+                return repondre("Copie non vérifiée. Vérifie le fichier avant de poursuivre.")
             return repondre(f"Copie vérifiée dans {copie.chemin}. "
                             f"{decrire_texte(copie.contenu)}.", "end_turn")
         finally:
@@ -418,8 +486,11 @@ class ServeurACP:
             return {"stopReason": "end_turn"}
         if rang is None:
             rang = next(self._ordre)
-        session.entrer(rang, texte)
         session.tour.annulation = annulation or session.annulation
+        if not session.entrer(rang, texte):
+            session.verifier_annulation()
+            self._message(session, AVIS_DOUBLON)
+            return {"stopReason": "refusal", "tours": 0}
         session.tour.rang = rang
         session.tour.appels = {}
         non_transmis = False
@@ -431,8 +502,8 @@ class ServeurACP:
         except Annulation:
             raise
         except Exception:
-            if not session.tour.annulation.is_set():
-                session.boucle.conserver_sans_reponse(rang, texte)
+            session.verifier_annulation()
+            session.boucle.conserver_sans_reponse(rang, texte)
             raise
         else:
             # Un refus avant tout appel ne doit pas introduire une tâche non envoyée.
@@ -442,6 +513,7 @@ class ServeurACP:
         finally:
             session.sortir(rang, non_transmis=non_transmis)
         self._persister(session)
+        session.verifier_annulation()
         message = rapport.reponse if rapport.termine else rapport.avis
         if rapport.demande_manquante:
             avis = ("Historique incomplet. Une demande n’a pas été envoyée au modèle. "
@@ -452,10 +524,7 @@ class ServeurACP:
                     "Rappelle les consignes nécessaires avant toute action.")
             message = avis + ("\n\n" + message if message else "")
         if message:
-            self.notifier(session.identifiant, {
-                "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": message},
-            })
+            self._message(session, message)
         from lexique import niveau
         return {"stopReason": "end_turn" if rapport.termine else "refusal",
                 "tours": rapport.tours,
@@ -469,6 +538,7 @@ class ServeurACP:
             return
         with self._etat:
             session.annulation.set()
+            session.suspendues.update(s.empreinte for s in session.engages)
             session.annulation = threading.Event()
             for attente in self._attente.values():
                 if attente.session is session:
@@ -484,27 +554,36 @@ class ServeurACP:
 
     # ── Les notifications d’outils ──────────────────────────────────────
 
+    def _etat_outil(self, session: Session, carte: dict) -> None:
+        suivi = session.tour.suivi
+        if carte["toolCallId"] == suivi.appel:
+            # Même si le tour est arrêté, rendre le résultat du geste déjà engagé.
+            suivi.incertain |= carte["status"] == "failed"
+            suivi.appel = None
+        else:
+            session.verifier_annulation()
+        self.notifier(session.identifiant, carte)
+        session.verifier_annulation()
+
     def _ecoute_journal(self, session: Session):
         from ui import analyser_journal
 
         def ecouter(ligne: str) -> None:
-            session.verifier_annulation()
             carte = analyser_journal(ligne)
-            if carte is None:
+            if carte is None or carte["type"] != "outil":
+                session.verifier_annulation()
                 return
-            if carte["type"] == "outil":
-                nom = carte.get("nom") or carte["vase"]
-                # Une délégation peut appeler à son tour une lecture ou une
-                # écriture avant de rendre son propre résultat.
-                appel = session.tour.appels.pop(nom, session.tour.appel)
-                self.notifier(session.identifiant, {
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": appel,
-                    "kind": NATURES_OUTILS.get(nom, "other"),
-                    "status": "failed" if carte.get("echec") else "completed",
-                    "title": carte["vase"],
-                    "rawOutput": carte["resultat"][:2000],
-                })
+            nom = carte.get("nom") or carte["vase"]
+            # Un enfant peut appeler un autre outil avant de rendre son résultat.
+            appel = session.tour.appels.pop(nom, session.tour.appel)
+            self._etat_outil(session, {
+                "sessionUpdate": "tool_call",
+                "toolCallId": appel,
+                "kind": NATURES_OUTILS.get(nom, "other"),
+                "status": "failed" if carte.get("echec") else "completed",
+                "title": carte["vase"],
+                "rawOutput": carte["resultat"][:2000],
+            })
         return ecouter
 
     # ── L'accord du client avant un geste ────────
@@ -648,14 +727,29 @@ class ServeurACP:
                 if ("ecrire" in session.non or not agent.peut("ecrire")
                         or agent.statut != StatutGolem.VIVANT):
                     motif = "L’autorisation n’est plus valable."
-                if motif is None:
-                    if choix == "allow-always":
-                        session.auto.add("ecrire")
-                    if copie is not None:
-                        # Réserver l'effet sous les deux verrous, avant tout appel à l'outil.
-                        session.finir_copie(copie)
             if motif is None:
-                yield None
+                suivi = session.tour.suivi
+                empreinte = (_empreinte_copie(copie) if copie is not None else
+                             empreinte_demande(session.actifs[session.tour.rang].texte))
+
+                def engager(fichier, contenu):
+                    with self._etat:
+                        session.verifier_annulation()
+                        if (self._ferme or "ecrire" in session.non or not agent.peut("ecrire")
+                                or agent.statut != StatutGolem.VIVANT
+                                or str(fichier) != geste["rawInput"]["chemin"]
+                                or contenu != initial["contenu"]):
+                            raise Annulation()
+                        suivi.empreinte = empreinte
+                        suivi.appel = session.tour.appel
+                        session.engages.add(suivi)
+                        if choix == "allow-always":
+                            session.auto.add("ecrire")
+                        if copie is not None:
+                            session.finir_copie(copie)
+
+                with au_debut_ecriture(engager):
+                    yield None
                 return
         yield motif
 
