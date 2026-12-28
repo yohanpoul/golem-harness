@@ -101,7 +101,7 @@ class Session:
         self.tour = threading.local()
         self.annulation = threading.Event()
         self.verrou = threading.Lock()
-        self.actifs: set[int] = set()
+        self.actifs: dict[int, tuple[str, threading.Event]] = {}
         self.recus: deque[tuple[int, str]] = deque()
         self.taille = 0
         self.ecarte = 0
@@ -124,11 +124,17 @@ class Session:
                     ancien, morceau = self.recus.popleft()
                     self.taille -= len(morceau)
                     self.ecarte = max(self.ecarte, ancien)
-            self.actifs.add(rang)
+            self.actifs[rang] = (texte, self.annulation)
+
+    def precedentes(self, rang: int) -> dict[int, str]:
+        """Inclure les demandes reçues avant le démarrage de leur fil."""
+        with self.verrou:
+            return {n: texte for n, (texte, signal) in self.actifs.items()
+                    if n < rang and not signal.is_set()}
 
     def sortir(self, rang: int) -> None:
         with self.verrou:
-            self.actifs.remove(rang)
+            self.actifs.pop(rang)
             if not self.actifs:
                 self.recus.clear()
                 self.taille = self.ecarte = 0
@@ -268,7 +274,19 @@ class ServeurACP:
         session.tour.rang = rang
         try:
             session.verifier_annulation()
-            rapport = session.boucle.tourner(texte, conserver_demande=True, rang_demande=rang)
+            rapport = session.boucle.tourner(
+                texte, conserver_demande=True, rang_demande=rang,
+                precedentes=session.precedentes(rang))
+        except Annulation:
+            raise
+        except Exception:
+            if not session.tour.annulation.is_set():
+                session.boucle.conserver_sans_reponse(rang, texte)
+            raise
+        else:
+            # Un refus avant tout appel ne doit pas introduire une tâche non envoyée.
+            if rapport.tours and not rapport.termine and not session.tour.annulation.is_set():
+                session.boucle.conserver_sans_reponse(rang, texte)
         finally:
             session.sortir(rang)
         self._persister(session)

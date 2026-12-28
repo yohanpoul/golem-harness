@@ -1029,6 +1029,7 @@ _LACUNE = (
     "Si une décision nécessaire manque ou reste incertaine, demande sa confirmation "
     "avant d’agir. Ne rejoue pas les tâches passées."
 )
+_SANS_REPONSE = "\nApplique les corrections sans rejouer les tâches passées."
 
 
 class _HistoriqueSession:
@@ -1040,33 +1041,50 @@ class _HistoriqueSession:
     """
 
     def __init__(self) -> None:
-        self.paires: list[tuple[int, str, str]] = []
+        self.paires: list[tuple[int, str, Optional[str]]] = []
         self.taille = 0
         self.dernier_ecarte = 0
 
-    def ajouter(self, rang: int, demande: str, reponse: str, limite: int) -> None:
+    def ajouter(self, rang: int, demande: str, reponse: Optional[str], limite: int) -> None:
         if rang <= self.dernier_ecarte:
             return
+        if reponse is None and any(n == rang for n, _, _ in self.paires):
+            return  # Un refus expliqué a déjà été enregistré avec son avis.
         bisect.insort(self.paires, (rang, demande, reponse))
-        self.taille += len(demande) + len(reponse)
+        self.taille += len(demande) + len(reponse or "")
         debut = 0
         while debut < len(self.paires) and self.taille > limite:
             self.dernier_ecarte, question, texte = self.paires[debut]
-            self.taille -= len(question) + len(texte)
+            self.taille -= len(question) + len(texte or "")
             debut += 1
         del self.paires[:debut]
 
-    def avant(self, rang: int) -> tuple[list[dict], bool, bool]:
-        """Rendre les paires terminées, la perte éventuelle et un démarrage tardif."""
+    def avant(self, rang: int, precedentes: dict[int, str]) -> tuple[list[dict], bool, bool, bool]:
+        """Une demande a pu se terminer depuis la copie des tours actifs.
+
+        Sa réponse réelle prime. Le rang, jamais le texte, identifie le message.
+        """
         messages: list[dict] = []
-        tardif = rang <= self.dernier_ecarte
-        for i, q, r in self.paires:
+        decalage = rang <= self.dernier_ecarte
+        sans_reponse = False
+        echanges = self.paires
+        if precedentes:
+            connus = {n for n, _, _ in self.paires}
+            echanges = self.paires.copy()
+            echanges.extend((n, texte, None) for n, texte in precedentes.items()
+                            if self.dernier_ecarte < n < rang and n not in connus)
+            decalage |= len(echanges) != len(self.paires)
+            echanges.sort(key=lambda e: e[0])
+        for i, q, r in echanges:
             if i >= rang:
-                tardif = True
+                decalage = True
                 break
-            messages.extend(({"role": "user", "content": q},
-                             {"role": "assistant", "content": r}))
-        return messages, self.dernier_ecarte > 0, tardif
+            messages.append({"role": "user", "content": q})
+            if r is not None:
+                messages.append({"role": "assistant", "content": r})
+            else:
+                sans_reponse = True
+        return messages, self.dernier_ecarte > 0, decalage, sans_reponse
 
 
 @dataclass
@@ -1077,6 +1095,7 @@ class _Execution:
     conserver_demande: bool = False
     rang: Optional[int] = None
     historique_incomplet: bool = False
+    consigne_ecartee: bool = False
 
     def ajuster(self, messages: list[dict], debut_tache: int, limite: int) -> bool:
         """Faire place à la tâche et à toutes ses observations, sans trou dans le passé."""
@@ -1091,8 +1110,13 @@ class _Execution:
             self.historique_incomplet = True
         i = 1
         while taille > limite and i < debut_tache:
-            taille -= len(messages[i]["content"]) + len(messages[i + 1]["content"])
-            i += 2
+            taille -= len(messages[i]["content"])
+            i += 1
+            if i < debut_tache and messages[i]["role"] == "assistant":
+                taille -= len(messages[i]["content"])
+                i += 1
+            else:
+                self.consigne_ecartee = True
         del messages[1:i]
         return True
 
@@ -1298,8 +1322,24 @@ class BoucleAgent:
 
     # ── La boucle ─────────────────────────────────────────────────
 
+    def conserver_sans_reponse(self, rang: int, texte: str) -> None:
+        """Après une panne, garder la consigne seule, sans rejouer la demande."""
+        with self._verrou_fil:
+            self._historique_session.ajouter(rang, texte, None, self.seuil_debordement)
+            if getattr(self.modele, "_persistant", False):
+                self._recharger_fil = True
+
+    def _suspendre_ecriture(self, tache: str, tour: int, motif: str, ephemere: bool) -> RapportBoucle:
+        avis = "Écriture suspendue. " + motif
+        if not ephemere:
+            self._garder(tache, avis, reconstruire=True)
+        rapport = self._rapport(False, None, tour, echec=avis)
+        rapport.avis = avis
+        return rapport
+
     def tourner(self, tache: str, *, ephemere: bool = False,
-                conserver_demande: bool = False, rang_demande: Optional[int] = None) -> RapportBoucle:
+                conserver_demande: bool = False, rang_demande: Optional[int] = None,
+                precedentes: Optional[dict[int, str]] = None) -> RapportBoucle:
         """Faire tourner la boucle sur une tâche, jusqu'à FIN ou à l'échec.
 
         Quand `ephemere=True` (ex. `/btw`), la boucle lit le fil principal en
@@ -1328,11 +1368,12 @@ class BoucleAgent:
             execution.rang = rang_demande
         jeton = self._execution.set(execution)
         try:
-            return self._tourner(execution, ephemere)
+            return self._tourner(execution, ephemere, precedentes or {})
         finally:
             self._execution.reset(jeton)
 
-    def _tourner(self, execution: _Execution, ephemere: bool) -> RapportBoucle:
+    def _tourner(self, execution: _Execution, ephemere: bool,
+                 precedentes: dict[int, str]) -> RapportBoucle:
         golem = self.harnais.golem
         tache = execution.tache
         systeme = self.prompt_constitution()
@@ -1342,8 +1383,13 @@ class BoucleAgent:
                 fil = list(self._fil)
                 decalage = False
             else:
-                fil, execution.historique_incomplet, decalage = self._historique_session.avant(
-                    execution.rang)
+                historique = self._historique_session
+                fil, execution.historique_incomplet, decalage, sans_reponse = historique.avant(
+                    execution.rang, precedentes)
+                execution.consigne_ecartee = any(
+                    n <= historique.dernier_ecarte for n in precedentes)
+                if sans_reponse:
+                    systeme += _SANS_REPONSE
                 if execution.historique_incomplet:
                     systeme += _LACUNE
             parallele = (not ephemere and self._en_cours > 0
@@ -1475,6 +1521,10 @@ class BoucleAgent:
                             f"constitution du golem"
                         )
                         self._journaler(f"[tour {tour}] golem : {observation}")
+                    elif nom == "ecrire" and execution.consigne_ecartee:
+                        return self._suspendre_ecriture(
+                            tache, tour, "Une consigne sans réponse ne tient plus dans le contexte. "
+                            "Quel contenu faut-il écrire ?", ephemere)
                     elif self._refuse(nom, args):
                         observation = ("permission refusée "
                                        f"par le client : {nom}")
@@ -1487,12 +1537,7 @@ class BoucleAgent:
                                  if nom == "ecrire" and self._garde_ecriture else nullcontext(None))
                         with garde as motif:
                             if motif is not None:
-                                avis = "Écriture suspendue. " + motif
-                                if not ephemere:
-                                    self._garder(tache, avis, reconstruire=True)
-                                rapport = self._rapport(False, None, tour, echec=avis)
-                                rapport.avis = avis
-                                return rapport
+                                return self._suspendre_ecriture(tache, tour, motif, ephemere)
                             try:
                                 observation = self.outils.appeler(nom, args)
                             except Exception as exc:  # erreur de l'outil, pas de la boucle
