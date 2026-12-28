@@ -36,6 +36,14 @@ Cette protection reconnaît le texte identique. Une reformulation, un salon neuf
 
 Dans le chat du terminal, tu vois l’avancement pendant la réception. Le texte arrive après vérification. Si la réponse est vide ou si Golem ne peut pas vérifier son résultat, il explique le refus. Ton message reste disponible avec cet avis, y compris si tu reprends le salon. Une réponse écartée ne prend pas la place de la dernière réponse valide pour `/copy`. Une relance autorisée reprend la demande une seule fois.
 
+### Reprendre une correction dans le salon
+
+Dans le chat avec interface, `/compress 0` réduit le contexte ordinaire. Les messages restent dans le salon. Si tu fais référence à une correction, Golem peut retrouver tes mots, même après avoir rouvert le salon. Précise le sujet et ce qui a changé. Par exemple, après « Pour le dossier B4, je corrige le prix. 27 euros. », demande « Quel est le prix corrigé pour B4 ? ». Pour reprendre aussi la question précédente, indique « Reprends ma question sur B4 avec ma dernière correction. »
+
+Golem reconnaît certaines formulations françaises et certains repères, comme un numéro de lot, un nom de dossier ou un fichier. Il peut te demander de préciser le sujet, la question ou la valeur. Il peut aussi mal rattacher une phrase à la précédente. Pour une action importante, redonne la consigne complète. Une annulation avec `/undo` retire l’échange de la conversation. Elle ne défait aucune action déjà exécutée.
+
+Les messages retrouvés peuvent partir au modèle. Une nouvelle conversation avec `/new` permet de changer de sujet sans reprendre ces échanges. Une demande abrégée de répétition peut être suspendue quand Golem la rattache à un départ incertain.
+
 ### Confirmer une action dans un éditeur
 
 Avec `--serve`, Golem demande au client de confirmer une écriture, une commande ou une tâche déléguée. Vérifie la cible et l’action proposées. Tu peux accepter ou refuser une fois, ou appliquer ton choix à toutes les utilisations de cet outil dans cette session. Une lecture déjà autorisée peut continuer pendant l’attente.

@@ -1617,7 +1617,7 @@ class GolemConversation(App):
             return
         try:
             fil = _cmd.fil_du_salon(self._historique_salon, self.boucle._fil,
-                                    self._positions_fil, origine)
+                                    self._positions_fil, origine, self.boucle.envois_incertains())
         except ValueError as exc:
             self._ajouter_entree({"type": "note", "texte": str(exc)})
             return
@@ -1717,6 +1717,7 @@ class GolemConversation(App):
         # après plusieurs tentatives, une annexe ou une coupe du contexte.
         positions = [p for p in self._positions_fil if p < position]
         fil = self.boucle._fil[:2 * len(positions)]
+        _cmd.marquer_annulation(list(self._demandes()), position)
         self._historique_salon = self._historique_salon[:position]
         self._synchroniser_contexte_boucle(fil, positions)
         self._reconstruire_salon()
@@ -2284,6 +2285,7 @@ class GolemConversation(App):
                 self._ajouter_entree({"type": "note", "texte": txt})
                 return
             res = _cmd.compacter_contexte(self.boucle, garder=garder)
+            attentes = _cmd.compacter_attentes(self._historique_salon, garder)
             self._maj_chrome()
             if res["fil_modifie"]:
                 self._borner_positions()
@@ -2309,6 +2311,11 @@ class GolemConversation(App):
                     f"rien à compacter : le fil contient {res['fil_avant']} message(s) "
                     f"(limite : {garder} échange(s))"
                 )
+            if attentes:
+                if not res["fil_modifie"]:
+                    self._sauvegarder_session_courante()
+                    msg = "Fil des réponses inchangé."
+                msg += f" {attentes} demande(s) sans réponse valide mises de côté pour les autres sujets."
             self._ajouter_entree({"type": "note", "texte": msg})
             return
         if nom == "tools":

@@ -32,7 +32,8 @@ from typing import Any, Optional
 
 import config as _config
 import providers
-from runtime import VERSION, Modele, ModeleAPI, ModeleCLI, ModeleError, ModeleSimule
+from rappel import Message, retablir, retrouver
+from runtime import VERSION, Modele, ModeleAPI, ModeleCLI, ModeleError, ModeleSimule, empreinte_demande
 
 EFFORTS_VALIDES: tuple[str, ...] = (
     "",
@@ -248,8 +249,40 @@ def restaurer_fil(historique: list[dict], fil: list | None,
     return retenu, indices, incertain
 
 
+def marquer_annulation(demandes: list[tuple[int, dict]], position: int) -> None:
+    messages = [Message(i, e["texte"]) for i, e in demandes]
+    retablis = retablir(messages, position)
+    for i, entree in demandes:
+        if i in retablis:
+            entree["retabli"] = True
+
+
+def compacter_attentes(historique: list[dict], garder: int) -> int:
+    """Écarter les anciennes demandes refusées du contexte ordinaire."""
+    coupes = 0
+    clos = set()
+    for e in reversed(historique):
+        if e.get("ephemere"):
+            continue
+        rang = e.get("origine")
+        if e.get("type") == "reponse":
+            if type(rang) is int:
+                clos.add(rang)
+        elif e.get("type") == "inacheve" and e.get("rejet") and type(rang) is int:
+            if rang in clos or e.get("hors_fil"):
+                continue
+            clos.add(rang)
+            if garder <= 0:
+                e["hors_fil"] = True
+                coupes += 1
+        else:
+            continue
+        garder -= 1
+    return coupes
+
+
 def fil_du_salon(historique: list[dict], fil: list[dict], positions: list[int],
-                 origine: Optional[int]) -> list[dict]:
+                 origine: Optional[int], incertains: set[str]) -> list[dict]:
     """Joindre aux paires validées les messages restés sans réponse valable.
 
     Seul le numéro de l'entrée relie une relance à sa demande. Ni un texte
@@ -259,22 +292,53 @@ def fil_du_salon(historique: list[dict], fil: list[dict], positions: list[int],
         raise ValueError("Impossible de retrouver les échanges du salon actif.")
     paires = {pos: fil[2 * i:2 * i + 2] for i, pos in enumerate(positions)}
     attentes: dict[int, tuple[int, str]] = {}
+    departs: set[int] = set()
+    interrompus: set[int] = set()
     for pos, entree in enumerate(historique):
         rang = entree.get("origine")
+        # Dans les anciens salons seule une paire directement adjacente
+        # permet ici de rattacher une réponse à son auteur.
+        if ("origine" not in entree and entree.get("type") == "reponse"
+                and pos and historique[pos - 1].get("type") == "utilisateur"):
+            rang = pos - 1
         if (type(rang) is not int or not 0 <= rang < pos or rang == origine
                 or entree.get("ephemere")):
             continue
         if entree.get("type") == "reponse":
+            interrompus.discard(rang)
+            departs.add(rang)
             attentes.pop(rang, None)
         elif entree.get("type") == "inacheve" and entree.get("rejet"):
+            interrompus.discard(rang)
+            departs.add(rang)
             avis = entree.get("avis")
             if isinstance(avis, str) and avis:
                 attentes[rang] = pos, avis
+        elif entree.get("type") == "inacheve":
+            interrompus.add(rang)
+    if origine is not None:
+        messages = [Message(i, e["texte"], e.get("retabli") is True, i in interrompus)
+                    for i, e in enumerate(historique)
+                    if i != origine and e.get("type") == "utilisateur" and not e.get("ephemere")
+                    and isinstance(e.get("texte"), str) and e["texte"].strip()
+                    and analyser_commande_slash(e["texte"]) is None
+                    and (i in departs or i in interrompus or empreinte_demande(e["texte"]) in incertains)]
+        rangs = retrouver(historique[origine]["texte"], messages, incertains)
+        if rangs is not None:
+            projection = []
+            for rang in rangs:
+                projection.append({"role": "user", "content": historique[rang]["texte"]})
+                if rang in attentes:
+                    projection.append({"role": "assistant", "content": attentes[rang][1]})
+            return projection
     for rang, (pos, avis) in attentes.items():
         demande = historique[rang]
         texte = demande.get("texte")
         if (demande.get("type") == "utilisateur" and not demande.get("ephemere")
                 and isinstance(texte, str) and texte and analyser_commande_slash(texte) is None):
+            if historique[pos].get("hors_fil") and (origine is None or not Message(
+                    rang, texte).meme_sujet(Message(origine, historique[origine]["texte"]))):
+                continue
             paires[pos] = [{"role": "user", "content": texte},
                            {"role": "assistant", "content": avis}]
     return [message for pos in sorted(paires) for message in paires[pos]]
