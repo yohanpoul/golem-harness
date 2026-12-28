@@ -225,6 +225,9 @@ def decrire_limites(modele) -> str:
     fenetre = getattr(modele, "fenetre", None)
     limite = (f"Limite locale de {fenetre.limite} unités, entrée et réponse comprises. "
               if fenetre is not None else "Aucun compteur de modèle configuré. ")
+    if getattr(fenetre, "par_fichier", False):
+        source = "le corps JSON" if isinstance(modele, ModeleAPI) else "les textes du programme"
+        limite += f"Estimation par fichier sur {source}. "
     reserve = getattr(modele, "max_tokens", None)
     if isinstance(modele, ModeleAPI):
         if reserve is None and modele.protocole == "anthropic":

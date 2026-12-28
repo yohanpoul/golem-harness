@@ -133,6 +133,19 @@ Un refus ne relance pas ta demande. Si un outil est déjà intervenu, vérifie l
 
 Dans le chat, `/context` indique la taille des textes locaux. La jauge se rapporte à `--seuil-debordement`, fixé par défaut à 20 000 caractères. Une correction rappelée ou le résultat d’un outil peut encore modifier l’envoi. Sur une API, `--max-tokens` demande un plafond pour la réponse. La capacité effective du modèle reste inconnue.
 
+Si tu connais la limite de ton modèle et disposes de son fichier de découpage `tokenizer.json`, tu peux ajouter un contrôle local. Seule cette option demande le module Python `tokenizers`, installable avec `python3 -m pip install tokenizers`. Golem ouvre le fichier indiqué sur ta machine. Utilise un fichier de confiance adapté au modèle choisi.
+
+Dans cet exemple, remplace le fournisseur, le modèle, le chemin du fichier et les nombres par tes réglages.
+
+```sh
+python3 golem.py --chat --fournisseur openrouter --modele-nom "mon-modele" \
+  --compteur-local "mon dossier/tokenizer.json" --fenetre-locale 8192 --max-tokens 512
+```
+
+Il reste ici 7 680 jetons pour l’entrée. Golem contrôle chaque envoi, y compris après un outil. Si tu omets `--max-tokens`, la réserve vaut 8 000. Choisis une limite totale supérieure à cette réserve. Donne les deux options locales à chaque lancement, y compris avec une tâche unique ou `--serve`. Pour changer de modèle avec le compteur actif, relance Golem avec le fichier correspondant. Dans le chat avec interface, `/context` et `/status` rappellent le réglage.
+
+La mesure est une estimation. Pour une API, Golem compte le texte JSON complet à envoyer, avec sa mise en forme et ses options, sans les en-têtes. Pour un programme local, il compte les textes échangés dans le processus en cours et la prochaine demande. Il désactive la coupe et le remplissage du fichier et n’ajoute aucun jeton spécial. Un fournisseur peut ajouter des instructions, transformer le texte ou employer un autre découpage. Garde une marge si tu ignores ces détails.
+
 Pour intégrer un compteur local en Python, passe `fenetre=Fenetre(limite, compter)` à `ModeleAPI` ou `ModeleCLI` en important `Fenetre` depuis `capacite`. Fournis aussi `max_tokens` dans la même unité. Le compteur reçoit une copie du corps HTTP final sans les en-têtes et renvoie la taille de l’entrée seule. Pour un programme local, il reçoit les textes du processus courant séparés par deux sauts de ligne, réponses précédentes comprises. Un appel isolé reçoit seulement son propre texte. Le programme peut avoir un état interne invisible et reste libre de la longueur de sa réponse.
 
 Golem vérifie avant chaque envoi que l’entrée et la réponse réservée tiennent ensemble. L’égalité est acceptée. Une mesure impossible suspend l’envoi. Le compteur est propre au modèle choisi et doit rester local, car il voit les textes de la conversation. Sans compteur, seule la limite en caractères protège l’entrée.

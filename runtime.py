@@ -52,7 +52,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, ContextManager, Iterable, Optional, Protocol, Union
 
-from capacite import Fenetre, RefusContexte
+from capacite import Fenetre, RefusContexte, texte_http
 from noyau import (
     Ame,
     Golem,
@@ -161,7 +161,7 @@ def _transport_http(url: str, en_tetes: dict, corps: dict) -> dict:
     """Le transport par défaut : urllib, sans dépendance externe."""
     req = urllib.request.Request(
         url,
-        data=json.dumps(corps).encode("utf-8"),
+        data=texte_http(corps).encode("utf-8"),
         headers=en_tetes,
         method="POST",
     )
@@ -185,7 +185,7 @@ def _transport_http_stream(url: str, en_tetes: dict, corps: dict) -> Iterable[st
     tetes.setdefault("Accept", "text/event-stream")
     req = urllib.request.Request(
         url,
-        data=json.dumps(corps).encode("utf-8"),
+        data=texte_http(corps).encode("utf-8"),
         headers=tetes,
         method="POST",
     )

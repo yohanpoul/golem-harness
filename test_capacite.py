@@ -1,9 +1,15 @@
 """Contrats locaux de taille. Aucun client ni compteur distant."""
+import io
 import json
+import sys
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import capacite
 import golem
+import ui
 from capacite import Fenetre, RefusContexte
 from noyau import HarnaisKabbalistique, Inscription
 from runtime import BoucleAgent, ModeleAPI, ModeleCLI, Outils
@@ -173,3 +179,107 @@ class TestCapacite(unittest.TestCase):
                     golem.principal([option, "0", "--modele", "simule", "--demo"])
                 self.assertEqual(exc.exception.code, 2)
                 ouvrir.assert_not_called()
+
+
+class TestCompteurLocal(unittest.TestCase):
+    def setUp(self):
+        self.module = Mock()
+        self.lecteur = self.module.Tokenizer.from_file.return_value
+        self.lecteur.encode.side_effect = lambda t, **kw: SimpleNamespace(ids=list(t))
+        fictif = patch.dict(sys.modules, {"tokenizers": self.module})
+        fictif.start()
+        self.addCleanup(fictif.stop)
+
+    def test_entree_complete_memes_octets_que_la_requete(self):
+        corps = {"messages": demande("île\n橋"), "max_tokens": 2, "model": "m"}
+        taille = len(json.dumps(corps))
+        fenetre = capacite.charger_fenetre(taille + 2, __file__)
+        self.module.Tokenizer.from_file.assert_called_once_with(str(Path(__file__)))
+        self.lecteur.no_truncation.assert_called_once_with()
+        self.lecteur.no_padding.assert_called_once_with()
+        m = ModeleAPI(model="m", max_tokens=2, fenetre=fenetre, api_key="ne_pas_transmettre")
+        with patch("runtime.urllib.request.urlopen") as requete:
+            requete.return_value = io.BytesIO(b'{"choices":[{"message":{"content":"OK"}}]}')
+            self.assertEqual(m.prier(corps["messages"]), "OK")
+            texte = requete.call_args[0][0].data.decode()
+            self.assertEqual(json.loads(texte), corps)
+            self.lecteur.encode.assert_called_once_with(texte, add_special_tokens=False)
+            m.max_tokens = 3
+            with self.assertRaises(RefusContexte):
+                m.prier(corps["messages"])
+            requete.assert_called_once()
+        self.assertIn("JSON", ui.decrire_limites(m))
+        self.assertNotIn(__file__, ui.decrire_limites(m))
+
+    def test_programme_local_et_mesure_vide(self):
+        fenetre = capacite.charger_fenetre(12, __file__)
+        runner = Mock(return_value=(0, "OK", ""))
+        m = ModeleCLI(["local"], "m", runner=runner, max_tokens=8, fenetre=fenetre)
+        self.assertEqual(m.prier(demande("àçøa")), "OK")
+        self.lecteur.encode.assert_called_once_with("àçøa", add_special_tokens=False)
+        self.lecteur.encode.side_effect = lambda *a, **k: SimpleNamespace(ids=[])
+        with self.assertRaisesRegex(RefusContexte, "compteur"):
+            m.prier(demande("a"))
+        self.assertIn("textes", ui.decrire_limites(m))
+        self.assertIn("inconnue", ui.decrire_limites(m))
+        runner.assert_called_once()
+
+    def test_erreurs_de_chargement_sans_details_du_fichier(self):
+        self.module.Tokenizer.from_file.side_effect = ValueError("texte confidentiel")
+        with self.assertRaisesRegex(ValueError, "fichier") as exc:
+            capacite.charger_fenetre(30, __file__)
+        self.assertNotIn("confidentiel", str(exc.exception))
+        self.assertNotIn(__file__, str(exc.exception))
+        with patch.dict(sys.modules, {"tokenizers": None}):
+            with self.assertRaisesRegex(ValueError, "tokenizers"):
+                capacite.charger_fenetre(30, __file__)
+
+    def test_entree_invalide_avant_demarrage_client(self):
+        limite = ["--fenetre-locale", "4096"]
+        fichier = ["--compteur-local", __file__]
+        options = limite + fichier + ["--max-tokens", "200"]
+        for args in (limite, fichier, limite + fichier, options + ["--modele", "simule"],
+                     options + ["--fournisseur", "simule"], options):
+            with self.subTest(args=args), patch("golem._config.charger_env"), \
+                    patch("golem._config.charger_config", return_value={}), \
+                    patch("golem._secret_present", return_value=False), \
+                    patch("golem.servir", return_value=0) as lancer, \
+                    patch("sys.stdout", new_callable=io.StringIO) as sortie, \
+                    patch("sys.stderr", new_callable=io.StringIO) as diagnostic:
+                with self.assertRaises(SystemExit) as exc:
+                    golem.principal(["--serve", *args])
+                self.assertEqual(exc.exception.code, 2)
+                self.assertEqual(sortie.getvalue(), "")
+                self.assertIn("error:", diagnostic.getvalue())
+                lancer.assert_not_called()
+
+    def test_modele_par_session_et_fichier_nomme_serve(self):
+        options = ["--fournisseur", "antigravity-cli", "--modele-nom", "m",
+                   "--fenetre-locale", "4096", "--max-tokens", "512", "--compteur-local", "serve"]
+        with patch("golem._config.charger_env"), patch("golem._config.charger_config", return_value={}), \
+                patch("capacite.Path.is_file", return_value=True), \
+                patch("golem.servir", return_value=0) as servir, \
+                patch("golem.construire_modele", side_effect=RuntimeError("direct")) as construire:
+            with self.assertRaisesRegex(RuntimeError, "direct"):
+                golem.principal(["ma tâche", *options])
+            servir.assert_not_called()
+            premier = construire.call_args[0][0]
+            self.assertEqual(golem.principal(["serve", *options]), 0)
+            servir.assert_called_once()
+            second = servir.call_args[0][0]
+        for args in premier, second:
+            modele = golem.construire_modele(args)
+            assert isinstance(modele, ModeleCLI) and modele.fenetre is not None
+            self.addCleanup(modele.fermer)
+            self.assertEqual(modele.fenetre.limite, 4096)
+            self.assertEqual(modele.max_tokens, 512)
+        self.assertEqual(self.module.Tokenizer.from_file.call_count, 2)
+
+    def test_sans_options_aucun_fichier_ouvert(self):
+        with patch("golem._config.charger_env"), patch("golem._config.charger_config", return_value={}), \
+                patch("golem.servir", return_value=0) as servir:
+            self.assertEqual(golem.principal(["--serve", "--cle", "fictif"]), 0)
+            modele = golem.construire_modele(servir.call_args[0][0])
+        assert isinstance(modele, ModeleAPI)
+        self.assertIsNone(modele.fenetre)
+        self.module.Tokenizer.from_file.assert_not_called()

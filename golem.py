@@ -42,6 +42,7 @@ from pathlib import Path
 import config as _config
 import providers
 import lexique
+from capacite import charger_fenetre
 from noyau import NOMBRE_ETINCELLES, HarnaisKabbalistique, Inscription
 from outils import construire_vases
 from runtime import (
@@ -222,7 +223,7 @@ def construire_modele(args: argparse.Namespace):
             "ou lancer avec --modele simule"
         )
     return ModeleAPI(base_url=base, model=modele_nom, api_key=cle,
-                     max_tokens=args.max_tokens)
+                     max_tokens=args.max_tokens, fenetre=getattr(args, "fenetre", None))
 
 
 def _modele_du_fournisseur(args: argparse.Namespace) -> Modele:
@@ -253,7 +254,8 @@ def _modele_du_fournisseur(args: argparse.Namespace) -> Modele:
                 "claude-opus-5-5-high…) ; `gemini-4-neon` seul n'existe pas."
             )
         return ModeleCLI(commande=[fournisseur.commande], model=modele_nom,
-                         effort=args.effort, max_tokens=args.max_tokens)
+                         effort=args.effort, max_tokens=args.max_tokens,
+                         fenetre=getattr(args, "fenetre", None))
     secret = args.cle or providers.cle(fournisseur) or providers.jeton(fournisseur)
     if not secret and not fournisseur.cle_optionnelle:
         manquant = (
@@ -278,6 +280,7 @@ def _modele_du_fournisseur(args: argparse.Namespace) -> Modele:
         model=modele_nom,
         api_key=secret,
         max_tokens=args.max_tokens,
+        fenetre=getattr(args, "fenetre", None),
         protocole=fournisseur.protocole,
         agent=fournisseur.agent,
         effort=args.effort,
@@ -701,6 +704,12 @@ def principal(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-tokens", type=int, default=8000,
                         help="plafond de réponse demandé aux API (8000 jetons par défaut). "
                              "Avec un programme local, une réserve éventuelle ne borne pas sa sortie.")
+    parser.add_argument("--fenetre-locale", type=int, metavar="N",
+                        help="limite estimée en jetons, entrée et réserve --max-tokens comprises. "
+                             "À utiliser avec --compteur-local.")
+    parser.add_argument("--compteur-local", metavar="FICHIER",
+                        help="fichier tokenizer.json local pour --fenetre-locale. "
+                             "Nécessite le module Python tokenizers.")
     parser.add_argument("--etat", default=None,
                         help=f"chemin de l'état persisté (défaut : {ETAT_DEFAUT})")
     parser.add_argument("--max-tours", type=int, default=12,
@@ -737,6 +746,10 @@ def principal(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.max_tokens <= 0 or args.seuil_debordement <= 0:
         parser.error("--max-tokens et --seuil-debordement doivent être positifs.")
+    if (args.fenetre_locale is None) != (args.compteur_local is None):
+        parser.error("Indique ensemble --fenetre-locale et --compteur-local.")
+    if args.fenetre_locale is not None and args.fenetre_locale <= args.max_tokens:
+        parser.error("--fenetre-locale doit dépasser --max-tokens pour laisser de la place à l’entrée.")
 
     # Le dossier de la course, unique racine de tout ce que le golem lit ou écrit.
     # Sans --dossier, c'est le dossier privé du dépôt. Mesuré le 09/12/2026 : sans
@@ -757,11 +770,20 @@ def principal(argv: list[str] | None = None) -> int:
             args.effort = cfg["effort"]
         if not args.base_url and cfg.get("base_url"):
             args.base_url = cfg["base_url"]
+    if args.fenetre_locale is not None:
+        if (args.demo or args.modele == "simule" or args.fournisseur == "simule"
+                or not (args.modele or args.fournisseur or _secret_present(args))):
+            parser.error("Le compteur local nécessite un modèle configuré. "
+                         "Il ne s’applique pas au modèle simulé.")
+        try:
+            args.fenetre = charger_fenetre(args.fenetre_locale, args.compteur_local)
+        except ValueError as exc:
+            parser.error(str(exc))
     coffre = (Path(args.coffre).expanduser() if args.coffre
               else _coffre_auto(DATA))
     # `golem serve` ouvre le canal d'un client : stdout lui appartient, donc
     # rien de ce fichier n'y écrit avant ce point.
-    if getattr(args, "serve", False) or (argv and "serve" in argv):
+    if args.serve or args.tache == "serve":
         return servir(args, dossier_course, coffre)
 
     if coffre is not None:
