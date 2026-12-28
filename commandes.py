@@ -420,6 +420,7 @@ def construire_nouveau_modele(
     base_url: str = "",
     cle_api: str = "",
     dossier_data: Optional[Path] = None,
+    max_tokens: Optional[int] = 8000,
 ) -> tuple[Modele, str, str]:
     """Construit un nouveau modèle à chaud depuis `/modele` ou l'assistant interactif.
 
@@ -496,7 +497,7 @@ def construire_nouveau_modele(
             base_url=url_finale,
             model=modele_nom,
             api_key=secret,
-            max_tokens=8000,
+            max_tokens=max_tokens,
             protocole=fournisseur.protocole,
             agent=fournisseur.agent,
             effort=effort_eff,

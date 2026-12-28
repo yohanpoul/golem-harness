@@ -48,6 +48,8 @@ Les messages retrouvés peuvent partir au modèle. Une nouvelle conversation ave
 
 Avec `--serve`, Golem demande au client de confirmer une écriture, une commande ou une tâche déléguée. Vérifie la cible et l’action proposées. Tu peux accepter ou refuser une fois, ou appliquer ton choix à toutes les utilisations de cet outil dans cette session. Une lecture déjà autorisée peut continuer pendant l’attente.
 
+Autoriser une délégation permet de confier la tâche. Si celle-ci doit écrire un fichier, l’éditeur te demande encore de confirmer l’écriture, sauf si tu as déjà choisi pour cet outil dans la session. Une tâche déléguée peut utiliser les outils de lecture et d’écriture qui restent disponibles et autorisés. Elle reçoit sa propre consigne et le contexte joint à cette consigne. Elle peut donc nécessiter plusieurs appels au modèle.
+
 Après deux minutes sans réponse, la même question reste ouverte. Tu peux encore accepter ou refuser tant que le client reste connecté. Annuler la demande en cours ou fermer la connexion interrompt les confirmations en attente. Golem ne mémorise aucune décision pour la prochaine connexion.
 
 Dans le dialogue libre, si tu envoies un autre message pendant une demande d’écriture, Golem vérifie la proposition avant d’écrire. Cette vérification peut ajouter un appel au modèle avec les nouveaux messages de la même session. Si le modèle propose un autre fichier ou un autre contenu, si la vérification échoue ou si un nouveau message arrive entre-temps, Golem suspend l’écriture. Il faudra alors la redemander. Le modèle peut mal comprendre une correction. Pour empêcher une écriture en attente, refuse-la explicitement dans l’éditeur.

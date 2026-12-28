@@ -831,8 +831,9 @@ def principal(argv: list[str] | None = None) -> int:
         boucle = BoucleAgent(
             harnais,
             modele,
-            construire_vases(dossier_course, lambda: modele, coffre=coffre),
+            construire_vases(dossier_course, lambda: boucle.modele, coffre=coffre),
             max_tours=args.max_tours,
+            max_tokens=args.max_tokens,
             journal=print,
             capteur=Capteur(dossier_course, coffre=coffre),
             seuil_debordement=args.seuil_debordement,

@@ -78,6 +78,10 @@ class EnvoiIncertain(ModeleError):
     """Un départ est possible, sans résultat complet et exploitable."""
 
 
+class Interruption(Exception):
+    """Un arrêt du client, à transmettre aussi depuis une tâche confiée."""
+
+
 AVIS_DOUBLON = ("La demande a peut-être déjà eu un effet. Renvoi suspendu pour éviter "
                 "un doublon. Vérifie le résultat avant de poursuivre.")
 
@@ -836,6 +840,19 @@ class Outils:
 
     def __init__(self) -> None:
         self._outils: dict[str, Outil] = {}
+        self._appelant: ContextVar[Optional[BoucleAgent]] = ContextVar("appelant", default=None)
+
+    @property
+    def appelant(self) -> Optional[BoucleAgent]:
+        """Le contexte de cet appel seul, même si deux demandes se chevauchent."""
+        return self._appelant.get()
+
+    def appeler_pour(self, parent: BoucleAgent, nom: str, args: dict) -> str:
+        jeton = self._appelant.set(parent)
+        try:
+            return self.appeler(nom, args)
+        finally:
+            self._appelant.reset(jeton)
 
     def enregistrer(self, nom: str, description: str, fonction: Callable[..., str]) -> None:
         self._outils[nom] = Outil(nom=nom, description=description, fonction=fonction)
@@ -1212,6 +1229,7 @@ class BoucleAgent:
         retrait: bool = False,  # suspendu au tour 1 : jet sans résumé
         resume: bool = False,  # expérimental, inactif par défaut
         extraction: bool = False,
+        max_tokens: Optional[int] = None,
     ):
         self.retrait_actif = retrait
         if resume and extraction:
@@ -1223,6 +1241,7 @@ class BoucleAgent:
         self.outils = outils
         self.max_tours = max_tours
         self.seuil_debordement = seuil_debordement
+        self.max_tokens = max_tokens if max_tokens is not None else getattr(modele, "max_tokens", 8000)
         self._journal = journal
         self._sur_delta = sur_delta
         self._sur_permission = sur_permission
@@ -1267,6 +1286,24 @@ class BoucleAgent:
         if self._sur_permission is None:
             return False
         return self._sur_permission(nom, args) == "refuse"
+
+    def autorise_delegation(self, nom: str) -> bool:
+        """Une tâche confiée reste limitée par le tour qui l'a demandée."""
+        agent = self.harnais.golem
+        execution = self._execution.get(None)
+        return (nom in self.outils.noms() and agent.statut == StatutGolem.VIVANT
+                and agent.peut(nom) and not (nom == "ecrire" and execution is not None
+                                            and execution.consigne_ecartee))
+
+    def encadrer_delegation(self, enfant: BoucleAgent) -> None:
+        """Redemander la décision sur le geste lui-même et suivre sa réalisation."""
+        def verifier(nom, args):
+            if not self.autorise_delegation(nom) or self._refuse(nom, args):
+                return "refuse"
+            return "allow" if self.autorise_delegation(nom) else "refuse"
+
+        enfant.brancher(sur_permission=verifier, journal=self._journal,
+                        garde_ecriture=self._garde_ecriture)
 
     def brancher(
         self,
@@ -1548,7 +1585,10 @@ class BoucleAgent:
                             f"{resultat.pression_avant} -> {reduction.pression(messages)}"
                         )
                 contexte = sum(len(str(m.get("content", ""))) for m in messages)
-                if (execution.conserver_demande or execution.fil_salon is not None) and contexte > self.seuil_debordement:
+                # La vérification vaut aussi pour un appel isolé, sans
+                # inscription de la demande dans le fil du modèle.
+                if (ephemere or execution.conserver_demande or execution.fil_salon is not None
+                        or isinstance(self.modele, (ModeleAPI, ModeleCLI))) and contexte > self.seuil_debordement:
                     avis = ("Le contexte dépasse la limite de la session. "
                             "La suite n’a pas été envoyée au modèle.")
                     if execution.observations:
@@ -1625,7 +1665,18 @@ class BoucleAgent:
                             if motif is not None:
                                 return self._suspendre_ecriture(tache, tour, motif, ephemere)
                             try:
-                                observation = self.outils.appeler(nom, args)
+                                observation = self.outils.appeler_pour(self, nom, args)
+                            except Interruption:
+                                raise
+                            except EnvoiIncertain:
+                                # Une délégation peut déjà avoir agi. Rendre
+                                # la main sans redonner la tâche au modèle.
+                                execution.observations.append(AVIS_DOUBLON)
+                                self._journaler(f"[tour {tour}] outil {nom} : {AVIS_DOUBLON}")
+                                rapport = self._echouer(tour, AVIS_DOUBLON, "gevurah")
+                                rapport.avis = AVIS_DOUBLON
+                                rapport.envoi_incertain = True
+                                return rapport
                             except Exception as exc:  # erreur de l'outil, pas de la boucle
                                 observation = f"erreur de l'outil : {exc}"
                         execution.observations.append(observation)

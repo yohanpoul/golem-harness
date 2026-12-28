@@ -621,6 +621,76 @@ class TestACP(unittest.TestCase):
                 if not futur.done():
                     self.traite("session/cancel", {"sessionId": session})
 
+    def teste_delegation_interruption_et_refus_permanent_dans_la_session(self):
+        for action in ("annuler", "refuser"):
+            with self.subTest(action=action):
+                self.envois.clear()
+                identifiant, b = self._conversation([
+                    'OUTIL: deleguer {"tache":"Prépare une fiche."}', "FIN: Vu."])
+                session = self.serveur.sessions[identifiant]
+                session.auto.add("deleguer")
+                enfant = runtime.ModeleSimule([
+                    'OUTIL: ecrire {"chemin":"suspendu.txt","contenu":"preuve"}', "FIN: Vu."])
+                b.outils = construire_vases(self.dossier, lambda: enfant)
+                if action == "annuler":
+                    with self._en_attente(identifiant) as (q, f):
+                        self.assertEqual(q["params"]["toolCall"]["kind"], "edit")
+                        self.serveur.traite({"jsonrpc": "2.0", "id": q["id"],
+                                             "result": {"outcome": {"outcome": "cancelled"}}})
+                        self.assertEqual("cancelled", f.result(3)["stopReason"])
+                    self.assertEqual(len(enfant.prieres), 1)
+                    self.assertEqual(len(b.modele.prieres), 1)
+                    self.assertEqual([], b._fil)
+                    self.assertEqual("end_turn", self.prompt(identifiant, "Autre question")["stopReason"])
+                else:
+                    session.non.add("ecrire")
+                    self.assertEqual("end_turn", self.prompt(identifiant)["stopReason"])
+                    self.assertNotIn("session/request_permission", dit(self.envois))
+                    self.assertIn("permission refusée", dit(enfant.prieres[-1]))
+                self.assertFalse((self.dossier / "suspendu.txt").exists())
+
+    def teste_delegation_accord_distinct_et_resultats_sur_leurs_propres_appels(self):
+        for option in ("reject-once", "allow-once"):
+            with self.subTest(option=option):
+                self.envois.clear()
+                identifiant, b = self._conversation([
+                    'OUTIL: deleguer {"tache":"Prépare la note."}', "FIN: Retour."])
+                nom = "enfant-" + option + ".txt"
+                cible = self.dossier / nom
+                enfant = runtime.ModeleSimule([
+                    'OUTIL: ecrire {"chemin":"' + nom + '","contenu":"fait"}', "FIN: Terminé."])
+                b.outils = construire_vases(self.dossier, lambda: enfant)
+                with self._en_attente(identifiant) as (q, f):
+                    premier = q["params"]["toolCall"]
+                    self._choisir(q, "allow-once")
+                    second = None
+                    for _ in range(500):
+                        questions = [json.loads(e) for e in self.envois
+                                     if "session/request_permission" in e]
+                        if len(questions) == 2:
+                            second = questions[-1]
+                            break
+                        if f.done():
+                            break
+                        time.sleep(0.005)
+                    self.assertFalse(cible.exists())
+                    self.assertIsNotNone(second)
+                    assert second is not None
+                    geste = second["params"]["toolCall"]
+                    self.assertNotEqual(premier["toolCallId"], geste["toolCallId"])
+                    self.assertEqual(geste["rawInput"]["chemin"], str(cible.resolve()))
+                    self._choisir(second, option)
+                    self.assertEqual(f.result(4)["stopReason"], "end_turn")
+                self.assertEqual(cible.exists(), option == "allow-once")
+                actions = [json.loads(e)["params"]["update"] for e in self.envois
+                           if "session/update" in e and "toolCallId" in e]
+                attendus = {premier["toolCallId"]: "other"}
+                if option == "allow-once":
+                    attendus[geste["toolCallId"]] = "edit"
+                    self.assertEqual(cible.read_bytes(), b"fait")
+                self.assertEqual({a["toolCallId"]: a["kind"] for a in actions
+                                  if a["status"] == "completed"}, attendus)
+
     # Les commandes de copie sont adressées au serveur, jamais au modèle.
 
     def teste_copie_editeur_precise_le_texte_recu_sans_le_republier(self):

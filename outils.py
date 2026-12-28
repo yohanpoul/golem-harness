@@ -33,7 +33,7 @@ import subprocess
 from pathlib import Path
 
 from noyau import HarnaisKabbalistique, Inscription
-from runtime import LIMITE_OBSERVATION, BoucleAgent, Outils
+from runtime import AVIS_DOUBLON, LIMITE_OBSERVATION, BoucleAgent, EnvoiIncertain, Outils
 
 # Le plafond par défaut de `terminal`, repris du dépôt officiel
 # (`TERMINAL_SCHEMA` : « Max seconds (default 180, foreground max …) »).
@@ -257,30 +257,40 @@ def construire_vases(
     def deleguer(tache: str, contexte: str = "") -> str:
         """Confie la tâche à un enfant du harnais, comme `delegate_task`.
 
-        L'enfant a ses deux premiers vases (lire, écrire), son propre état et
-        son propre nombre de tours. C'est le vase yechidah : la lumière confiée
-        à un autre vessel. Sans modèle fourni, le vase refuse au lieu d'inventer
-        une réponse.
+        La délégation dispose au plus de la lecture et de l'écriture. Elle
+        conserve les limites et les confirmations de la demande d'origine.
+        Elle a ses propres tours et ne partage pas le fil du modèle.
         """
         if fabrique_modele is None:
             return "déléguer indisponible : aucun modèle n'a été fourni à la construction des vases"
+        parent = outils.appelant
+        permis = [nom for nom in ("lire", "ecrire") if nom in outils.noms()
+                  and (parent is None or parent.autorise_delegation(nom))]
         outils_enfant = construire_vases(
             base, fabrique_modele=None, tours_enfant=tours_enfant,
-            noms=["lire", "ecrire"],
+            noms=permis,
         )
         harnais_enfant = HarnaisKabbalistique(Inscription(
             portee=f"enfant délégué : {tache[:80]}",
-            permissions=["lire", "ecrire"],
+            permissions=permis,
             duree="cette délégation",
             proprietaire="le parent du harnais",
         ))
         prompt = f"{contexte}\n\nTâche : {tache}" if contexte else tache
         enfant = BoucleAgent(
             harnais_enfant, fabrique_modele(), outils_enfant, max_tours=tours_enfant,
+            seuil_debordement=parent.seuil_debordement if parent is not None else 20000,
+            capteur=parent.capteur if parent is not None else None,
         )
-        rapport = enfant.tourner(prompt)
+        if parent is not None:
+            parent.encadrer_delegation(enfant)
+        # Le client persistant du parent peut être en cours d'utilisation.
+        # Transmettre chaque fois le fil complet de l'enfant sur la voie isolée.
+        rapport = enfant.tourner(prompt, ephemere=True, conserver_demande=True)
         if rapport.termine:
             return f"[délégué, {rapport.tours} tour(s)] {rapport.reponse}"
+        if rapport.envoi_incertain:
+            raise EnvoiIncertain(AVIS_DOUBLON)
         return (f"[délégué, échec en {rapport.tours} tour(s)] {rapport.echec or 'pas de FIN'}")
 
     # La description porte la signature, sinon le modèle devine les noms

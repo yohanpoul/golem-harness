@@ -46,6 +46,7 @@ from typing import Callable, Optional
 
 from copie_exacte import Copie, commande_copie, decrire_texte
 from noyau import StatutGolem
+from runtime import Interruption
 
 # La version du protocole parlée par `initialize`. Zed en attend 1.
 PROTOCOL_VERSION = 1
@@ -87,7 +88,7 @@ JSON_ILISIBLE = -32700
 INTERNE = -32003
 
 
-class Annulation(Exception):
+class Annulation(Interruption):
     """Le client a interrompu le tour ou une confirmation en attente."""
 
 
@@ -382,6 +383,7 @@ class ServeurACP:
         session.entrer(rang, texte)
         session.tour.annulation = annulation or session.annulation
         session.tour.rang = rang
+        session.tour.appels = {}
         try:
             session.verifier_annulation()
             rapport = session.boucle.tourner(
@@ -447,11 +449,14 @@ class ServeurACP:
             if carte is None:
                 return
             if carte["type"] == "outil":
+                nom = carte.get("nom") or carte["vase"]
+                # Une délégation peut appeler à son tour une lecture ou une
+                # écriture avant de rendre son propre résultat.
+                appel = session.tour.appels.pop(nom, session.tour.appel)
                 self.notifier(session.identifiant, {
                     "sessionUpdate": "tool_call",
-                    "toolCallId": session.tour.appel,
-                    "kind": NATURES_OUTILS.get(
-                        carte.get("nom") or carte["vase"], "other"),
+                    "toolCallId": appel,
+                    "kind": NATURES_OUTILS.get(nom, "other"),
                     "status": "completed",
                     "title": carte["vase"],
                     "rawOutput": carte["resultat"][:2000],
@@ -470,6 +475,8 @@ class ServeurACP:
                 identifiant = self._compteur
                 appel = f"{session.identifiant}:{identifiant}"
                 session.tour.appel = appel
+                if getattr(session.tour, "copie", None) is None:
+                    session.tour.appels[nom] = appel
                 if NATURES_OUTILS.get(nom) == "read":
                     return "allow"
                 if self._ferme:

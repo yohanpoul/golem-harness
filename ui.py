@@ -2636,6 +2636,7 @@ class GolemConversation(App):
                 base_url=base_url,
                 cle_api=cle_api,
                 dossier_data=dossier_data,
+                max_tokens=self.boucle.max_tokens,
             )
         except ModeleError as exc:
             self._ajouter_entree({"type": "erreur", "texte": str(exc)})
