@@ -862,6 +862,197 @@ class TestACP(unittest.TestCase):
         self.assertFalse((self.dossier / "geste.txt").exists())
         self.assertFalse(self.serveur._attente)
 
+    @contextmanager
+    def _sans_reponse(self, session, boucle, consigne, reponse="FIN: noté"):
+        """Retenir le seul retour de la consigne. Les autres appels restent libres."""
+        recu, liberer = threading.Event(), threading.Event()
+        prier = boucle.modele.prier
+
+        def repondre(messages):
+            if messages[-1]["content"] != consigne:
+                return prier(messages)
+            recu.set()
+            if not liberer.wait(5):
+                raise TimeoutError("La demande suivante attend le retour précédent.")
+            if isinstance(reponse, Exception):
+                raise reponse
+            return reponse
+
+        with patch.object(boucle.modele, "prier", repondre), ThreadPoolExecutor(1) as pool:
+            futur = pool.submit(self.prompt, session, consigne)
+            try:
+                self.assertTrue(recu.wait(3))
+                yield futur
+            finally:
+                liberer.set()
+                futur.result(3)
+
+    def teste_la_derniere_consigne_precede_le_geste_meme_sans_reponse(self):
+        debut = "Départ du train lundi."
+        tache = "Note le jour du départ s’il est connu, sinon demande-le."
+        for cas, texte, jour in [
+            ("retrait", "Je retire la date du train.", None),
+            ("voisin", "Je retire la date du bateau.", "lundi"),
+            ("remplacement", "Le train part mardi.", "mardi"),
+        ]:
+            with self._cas(cas):
+                session, boucle = self._conversation(["FIN: compris", "FIN: inscrit"])
+                self.prompt(session, debut)
+                cible = self.dossier / "jour.txt"
+                appels = []
+                prier = boucle.modele.prier
+
+                def lire(messages):
+                    if messages[-1]["content"] != tache:
+                        return prier(messages)
+                    appels.append(messages.copy())
+                    valeur = None
+                    for m in messages:
+                        if m["role"] == "user":
+                            valeur = {debut: "lundi", "Je retire la date du train.": None,
+                                      "Le train part mardi.": "mardi"}.get(m["content"], valeur)
+                    if valeur is None:
+                        return "FIN: Quel jour part le train ?"
+                    return "OUTIL: ecrire " + dit({"chemin": cible.name, "contenu": valeur})
+
+                with patch.object(boucle.modele, "prier", lire), \
+                        self._sans_reponse(session, boucle, texte) as en_cours:
+                    # Autorisation permanente. Aucun message après la demande de fiche.
+                    self.serveur.sessions[session].auto.add("ecrire")
+                    resultat = self.prompt(session, tache)
+                    self.assertFalse(en_cours.done())
+                    self.assertEqual("end_turn", resultat["stopReason"])
+                    self.assertEqual(jour, cible.read_text() if cible.exists() else None)
+                    if jour is None:
+                        self.assertEqual("Quel jour part le train ?", self.fragments()[-1])
+                    self.assertEqual(1, len(appels))
+                    self.assertEqual([("user", debut), ("assistant", "compris"),
+                                      ("user", texte), ("user", tache)],
+                                     [(m["role"], m["content"]) for m in appels[0][1:]])
+
+    def teste_une_panne_ne_retablit_pas_la_consigne_precedente(self):
+        for cas, retour in [("panne", runtime.ModeleError("indisponible")), ("vide", "FIN:")]:
+            with self._cas(cas):
+                session, boucle = self._conversation(["FIN: oui", "FIN: lu", "FIN: suite"])
+                self.prompt(session, "Gardons la date.")
+                texte = "La date est retirée."
+                with self._sans_reponse(session, boucle, texte, retour) as attente:
+                    self.prompt(session, "Question indépendante")
+                    pendant = list(boucle.modele.prieres[-1])
+                self.assertEqual("refusal", attente.result()["stopReason"])
+                self.prompt(session, "Quelle date ?")
+                for messages in [pendant, boucle.modele.prieres[-1]]:
+                    self.assertEqual(["Gardons la date.", texte, "Question indépendante"],
+                                     [m["content"] for m in messages if m["role"] == "user"][:3])
+                    self.assertNotIn("indisponible", dit(messages))
+                self.assertEqual(3, len(boucle.modele.prieres))
+
+    def teste_une_consigne_annulee_est_exclue_des_son_annulation(self):
+        session, boucle = self._conversation(["FIN: suite", "FIN: fin"])
+        with self._sans_reponse(session, boucle, "Consigne annulée") as attente:
+            self.traite("session/cancel", {"sessionId": session})
+            self.prompt(session, "Première suite")
+        self.assertEqual("cancelled", attente.result()["stopReason"])
+        self.prompt(session, "Deuxième suite")
+        self.assertNotIn("Consigne annulée", dit(boucle.modele.prieres))
+
+    def teste_demande_recue_avant_le_demarrage_de_son_fil(self):
+        session, boucle = self._conversation(["FIN: lu", "FIN: compris", "FIN: suite"])
+        pret = threading.Event()
+        sortie = _Canal(self.envois)
+        traiter = self.serveur._prompt
+
+        def retarder(params, signal, rang):
+            if rang == 1 and not pret.wait(3):
+                raise TimeoutError("La question indépendante est bloquée.")
+            return traiter(params, signal, rang)
+
+        def entrees():
+            for identifiant, texte in [(301, "Je retire la date."), (12, "Quel jour ?")]:
+                yield dit({"jsonrpc": "2.0", "id": identifiant, "method": "session/prompt",
+                           "params": {"sessionId": session,
+                                      "prompt": [{"type": "text", "text": texte}]}})
+            self.assertTrue(pret.wait(3))
+
+        def noter():
+            if json.loads(self.envois[-1]).get("id") == 12:
+                pret.set()
+
+        sortie.flush = noter
+        with patch.object(self.serveur, "_prompt", retarder):
+            self.serveur.ecouter(entrees(), sortie)
+        self.assertEqual(["Je retire la date.", "Quel jour ?"],
+                         [m["content"] for m in boucle.modele.prieres[0][1:]])
+        self.assertEqual(["Je retire la date."], [m["content"] for m in boucle.modele.prieres[1][1:]])
+
+    def teste_deux_consignes_identiques_et_une_reponse_pendant_la_selection(self):
+        session, boucle = self._conversation(["FIN: lu", "FIN: fin"])
+        with self._sans_reponse(session, boucle, "Lundi"):
+            self.prompt(session, "Mardi")
+            # La deuxième occurrence du même texte est une vraie modification.
+            with self._sans_reponse(session, boucle, "Lundi"):
+                self.prompt(session, "Quelle date ?")
+                self.assertEqual(["Lundi", "Mardi", "lu", "Lundi", "Quelle date ?"],
+                                 [m["content"] for m in boucle.modele.prieres[-1][1:]])
+        # La réponse arrive entre la copie des demandes et la projection.
+        with boucle._verrou_fil:
+            fil, _, _, _ = boucle._historique_session.avant(5, {1: "Lundi", 3: "Lundi"})
+        self.assertEqual(["Lundi", "noté", "Mardi", "lu", "Lundi", "noté", "Quelle date ?", "fin"],
+                         [m["content"] for m in fil])
+
+    def teste_coupe_au_retour_de_lecture_preserve_la_tache_et_son_resultat(self):
+        session, boucle = self._conversation([
+            "FIN: accord", 'OUTIL: lire {"chemin":"cle.txt"}', "FIN: résultat"])
+        self.prompt(session, "Utilise la première date.")
+        resultat = "r" * 490
+        (self.dossier / "cle.txt").write_text(resultat)
+        consigne = "Je retire la date. " + "x" * 500
+        boucle.seuil_debordement = len(boucle.prompt_constitution()) + 950
+        with self._sans_reponse(session, boucle, consigne):
+            self.assertEqual("end_turn", self.prompt(session, "Lis la clé.")["stopReason"])
+            avant, apres = boucle.modele.prieres[-2:]
+            self.assertEqual(consigne, avant[-2]["content"])
+            self.assertEqual("Lis la clé.", apres[1]["content"])
+            self.assertEqual("OBSERVATION: " + resultat, apres[-1]["content"])
+            self.assertIn("Historique incomplet", apres[0]["content"])
+            self.assertEqual(["system", "user", "assistant", "user"], [m["role"] for m in apres])
+            self.assertLessEqual(sum(len(m["content"]) for m in apres), boucle.seuil_debordement)
+
+    def teste_le_retrait_trop_long_ne_laisse_pas_passer_une_valeur_devinee(self):
+        session, boucle = self._conversation([
+            "FIN: accord", 'OUTIL: ecrire {"chemin":"train.txt","contenu":"lundi"}',
+            'OUTIL: lire {"chemin":"quai.txt"}', "FIN: quai 5"])
+        self.prompt(session, "Départ lundi.")
+        (self.dossier / "quai.txt").write_text("quai 5")
+        self.serveur.sessions[session].auto.add("ecrire")
+        with self._sans_reponse(session, boucle, "Je retire le jour. " + "x" * 900):
+            boucle.seuil_debordement = len(boucle.prompt_constitution()) + 600
+            rendu = self.prompt(session, "Inscris la date convenue.")
+            self.assertFalse((self.dossier / "train.txt").exists())
+            self.assertEqual("refusal", rendu["stopReason"])
+            self.assertNotIn("Départ lundi", dit(boucle.modele.prieres[-1]))
+            self.assertIn("suspendue", self.fragments()[-1])
+            self.assertEqual("end_turn", self.prompt(session, "Lis le quai.")["stopReason"])
+            self.assertEqual("OBSERVATION: quai 5", boucle.modele.prieres[-1][-1]["content"])
+
+    def teste_la_consigne_ne_quitte_pas_sa_session_et_les_appels_restent_isoles(self):
+        session, boucle = self._conversation(["FIN: sans rapport"])
+        autre = self.ouvre()
+        modele = boucle.modele
+        modele._persistant = True
+        with patch.object(modele, "reconstruire_contexte", create=True) as reprise, \
+                patch.object(modele, "prier_isole", create=True, return_value="FIN: question") as lire:
+            with self._sans_reponse(session, boucle, "Consigne locale"):
+                self.prompt(autre, "Demande extérieure")
+                self.prompt(session, "Ici ?")
+                self.assertEqual(["Consigne locale", "Ici ?"],
+                                 [m["content"] for m in lire.call_args.args[0][1:]])
+                self.assertNotIn("Consigne locale", dit(self.serveur.sessions[autre].boucle.modele.prieres))
+            self.prompt(session, "Suite")
+            reprise.assert_called_once()
+            self.assertEqual(["Consigne locale", "noté", "Ici ?", "question", "Suite"],
+                             [m["content"] for m in modele.prieres[-1][1:]])
+
     def teste_retrait_suivi_d_une_autre_demande_avant_accord(self):
         offre = 'OUTIL: ecrire {"chemin":"bon.txt","contenu":"lundi"}'
         session, boucle = self._conversation([
