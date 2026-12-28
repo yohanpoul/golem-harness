@@ -1909,6 +1909,7 @@ class BoucleAgent:
                 if reponse.startswith("OUTIL:"):
                     nom, args, erreur = self._analyser_appel(reponse[len("OUTIL:"):])
                     geste = None
+                    echec = False
                     if nom is not None and erreur is None:
                         self.outils.verifier_activation(nom)
                     if erreur is not None:
@@ -1980,8 +1981,11 @@ class BoucleAgent:
                                  else observation.startswith("erreur de l'outil"))
                         etat = " en échec" if echec else ""
                         self._journaler(f"[tour {tour}] outil {nom}{etat} : {_couper(observation)}")
+                    # Même état que le client. Le contenu d'un fichier peut
+                    # lui-même commencer par un diagnostic de l'outil.
+                    entete = "ERREUR" if echec else "OBSERVATION"
                     messages.append({"role": "assistant", "content": reponse})
-                    messages.append({"role": "user", "content": f"OBSERVATION: {observation}"})
+                    messages.append({"role": "user", "content": f"{entete}: {observation}"})
                     continue
 
                 # Ni OUTIL ni FIN : le texte brut est pris pour une réponse finale.
