@@ -83,6 +83,52 @@ class Interruption(Exception):
     """Un arrêt du client, à transmettre aussi depuis une tâche confiée."""
 
 
+class _ArretDemande(Interruption):
+    """Le tour ne peut plus engager de geste ni valider de réponse."""
+
+
+class _OutilDesactive(Interruption):
+    """L'outil existe mais le client l'a retiré."""
+
+
+class ArretTour:
+    """Un seul tour, délégations comprises. Aucun verrou pendant un appel externe."""
+
+    def __init__(self) -> None:
+        self._verrou = threading.Lock()
+        self._clos = False
+        self.demande = False
+        self.envois = 0
+        self.outil_engage = False
+
+    def demander(self) -> bool:
+        with self._verrou:
+            if self._clos:
+                return False
+            self.demande = True
+            return True
+
+    def verifier(self, *, envoi: bool = False, outil: bool = False, fin: bool = False) -> None:
+        with self._verrou:
+            if self.demande:
+                raise _ArretDemande()
+            if envoi:
+                self.envois += 1
+            if outil:
+                self.outil_engage = True
+            if fin:
+                self._clos = True
+
+
+_arret_courant: ContextVar[Optional[ArretTour]] = ContextVar("arret_courant", default=None)
+
+
+def _verifier_arret(*, envoi: bool = False, outil: bool = False) -> None:
+    arret = _arret_courant.get()
+    if arret is not None:
+        arret.verifier(envoi=envoi, outil=outil)
+
+
 AVIS_DOUBLON = ("La demande a peut-être déjà eu un effet. Renvoi suspendu pour éviter "
                 "un doublon. Vérifie le résultat avant de poursuivre.")
 
@@ -241,13 +287,13 @@ class ModeleAPI:
             raise EnvoiIncertain(str(exc)) from exc
 
     def _verifier_envoi(self, corps: dict) -> None:
-        if self.fenetre is None:
-            return
-        if "request" in corps:
-            reserve = corps["request"].get("generationConfig", {}).get("maxOutputTokens")
-        else:
-            reserve = corps.get("max_tokens")
-        self.fenetre.verifier(corps, reserve)
+        if self.fenetre is not None:
+            if "request" in corps:
+                reserve = corps["request"].get("generationConfig", {}).get("maxOutputTokens")
+            else:
+                reserve = corps.get("max_tokens")
+            self.fenetre.verifier(corps, reserve)
+        _verifier_arret(envoi=True)
 
     def _demander(self, messages: list[dict],
                   sur_delta: Optional[Callable[[str], None]]) -> str:
@@ -303,6 +349,7 @@ class ModeleAPI:
             termine = False
             self._verifier_envoi(corps_flux)
             for ligne in self._transport_stream(url, self._en_tetes(), corps_flux):
+                _verifier_arret()
                 s = ligne.strip()
                 if not s.startswith("data:"):
                     continue
@@ -362,6 +409,7 @@ class ModeleAPI:
         termine = False
         self._verifier_envoi(corps_flux)
         for ligne in self._transport_stream(url, self._en_tetes(), corps_flux):
+            _verifier_arret()
             s = ligne.strip()
             if not s or s.startswith(":"):
                 continue
@@ -461,6 +509,7 @@ class ModeleAPI:
         assert self._transport_stream is not None
         morceaux: list[str] = []
         for ligne in self._transport_stream(url, self._en_tetes(), enveloppe):
+            _verifier_arret()
             s = ligne.strip()
             if not s.startswith("data:"):
                 continue
@@ -724,6 +773,7 @@ class ModeleCLI:
         commande.extend(["--print", contenu])
         try:
             with tempfile.TemporaryDirectory(prefix="golem-synthese-") as dossier:
+                _verifier_arret(envoi=True)
                 proc = subprocess.run(commande, cwd=dossier, text=True, capture_output=True,
                                       stdin=subprocess.DEVNULL, timeout=self.timeout)
         except subprocess.TimeoutExpired as exc:
@@ -771,10 +821,14 @@ class ModeleCLI:
             # Dès le premier essai d'écriture, la réception n'est plus exclue.
             # Ne jamais rouvrir le processus pour répéter ce même geste.
             try:
+                _verifier_arret(envoi=True)
                 if proc.stdin.write(paquet) != len(paquet):
                     raise EnvoiIncertain("Envoi incomplet au client.")
                 proc.stdin.flush()
                 texte = self._lire_resultat(proc.stdout, sur_delta)
+            except _ArretDemande:
+                self._fermer_interne()
+                raise
             except (OSError, ValueError, TypeError, EnvoiIncertain) as exc:
                 self._fermer_interne()
                 if isinstance(exc, EnvoiIncertain):
@@ -790,6 +844,7 @@ class ModeleCLI:
         morceaux: list[str] = []
         while True:
             ligne = flux.readline()
+            _verifier_arret()
             if not ligne:
                 raise EnvoiIncertain("Fin du flux avant le résultat du client.")
             if not ligne.strip():
@@ -835,6 +890,7 @@ class ModeleCLI:
         if self.effort:
             appel += ["--effort", self.effort]
         try:
+            _verifier_arret(envoi=True)
             code, sortie, erreur = runner(appel, self.timeout)
         except subprocess.TimeoutExpired:
             raise EnvoiIncertain(f"{self.commande[0]} n'a pas rendu de réponse en {self.timeout} s")
@@ -877,6 +933,7 @@ class Outils:
 
     def __init__(self) -> None:
         self._outils: dict[str, Outil] = {}
+        self._desactives: set[str] = set()
         self._appelant: ContextVar[Optional[BoucleAgent]] = ContextVar("appelant", default=None)
 
     @property
@@ -895,17 +952,35 @@ class Outils:
         self._outils[nom] = Outil(nom=nom, description=description, fonction=fonction)
 
     def noms(self) -> list[str]:
-        return list(self._outils)
+        return [nom for nom in self._outils if nom not in self._desactives]
+
+    def desactives(self) -> list[str]:
+        return sorted(self._desactives)
+
+    def basculer(self, nom: str, *, activer: bool) -> bool:
+        """Le descriptif et le droit d'appel utilisent le même registre."""
+        if nom not in self._outils:
+            return False
+        if activer:
+            self._desactives.discard(nom)
+        else:
+            self._desactives.add(nom)
+        return True
+
+    def verifier_activation(self, nom: str) -> None:
+        if nom in self._desactives:
+            raise _OutilDesactive(f"L’outil {nom} est désactivé. Son appel a été bloqué.")
 
     def decrire(self) -> str:
         """La description des outils, pour le prompt de la constitution."""
         return "\n".join(
-            f"  - {outil.nom} : {outil.description}" for outil in self._outils.values()
+            f"  - {nom} : {self._outils[nom].description}" for nom in self.noms()
         )
 
     def appeler(self, nom: str, args: dict) -> str:
         if nom not in self._outils:
             raise OutilInconnu(f"outil inconnu : {nom}")
+        self.verifier_activation(nom)
         return self._outils[nom].fonction(**args)
 
 
@@ -981,6 +1056,7 @@ class RapportBoucle:
     historique_incomplet: bool = False
     envoi_incertain: bool = False
     reponse_ecartee: bool = False
+    interrompu: bool = False
 
 
 @dataclass
@@ -1201,6 +1277,8 @@ class _Execution:
     historique_incomplet: bool = False
     consigne_ecartee: bool = False
     fil_salon: Optional[list[dict]] = None
+    arret: Optional[ArretTour] = None
+    tours: int = 0
 
     def ajuster(self, messages: list[dict], debut_tache: int, limite: int) -> bool:
         """Faire place à la tâche et à toutes ses observations, sans trou dans le passé."""
@@ -1313,6 +1391,12 @@ class BoucleAgent:
         with self._verrou_fil:
             self._envois_incertains.add(empreinte_demande(texte))
 
+    def actualiser_outils(self) -> None:
+        """Le programme ouvert devra recevoir la nouvelle liste à la prochaine tâche."""
+        if getattr(self.modele, "_persistant", False):
+            with self._verrou_fil:
+                self._recharger_fil = True
+
     @property
     def _tache_courante(self) -> Optional[str]:
         execution = self._execution.get(None)
@@ -1335,8 +1419,10 @@ class BoucleAgent:
     def encadrer_delegation(self, enfant: BoucleAgent) -> None:
         """Redemander la décision sur le geste lui-même et suivre sa réalisation."""
         def verifier(nom, args):
+            self.outils.verifier_activation(nom)
             if not self.autorise_delegation(nom) or self._refuse(nom, args):
                 return "refuse"
+            self.outils.verifier_activation(nom)
             return "allow" if self.autorise_delegation(nom) else "refuse"
 
         enfant.brancher(sur_permission=verifier, journal=self._journal,
@@ -1412,6 +1498,8 @@ class BoucleAgent:
 
     def _prier_modele(self, messages: list[dict], *, isole: bool = False) -> str:
         """Appelle `modele.prier`, ou `prier_isole` pour un tour éphémère sur session persistante."""
+        # Les connecteurs intégrés font leur dernier contrôle au transport.
+        _verifier_arret(envoi=not isinstance(self.modele, (ModeleAPI, ModeleCLI)))
         if isole and getattr(self.modele, "_persistant", False):
             prier_isole = getattr(self.modele, "prier_isole", None)
             if not callable(prier_isole):
@@ -1494,7 +1582,8 @@ class BoucleAgent:
                 conserver_demande: bool = False, rang_demande: Optional[int] = None,
                 precedentes: Optional[dict[int, str]] = None,
                 operation: Optional[str] = None,
-                fil_salon: Optional[list[dict]] = None) -> RapportBoucle:
+                fil_salon: Optional[list[dict]] = None,
+                arret: Optional[ArretTour] = None) -> RapportBoucle:
         """Faire tourner la boucle sur une tâche, jusqu'à FIN ou à l'échec.
 
         Quand `ephemere=True` (ex. `/btw`), la boucle lit le fil principal en
@@ -1519,10 +1608,12 @@ class BoucleAgent:
             golem.activer()  # la mission est le Nom qui active le golem
 
         execution = _Execution(tache, conserver_demande=conserver_demande and not ephemere,
-                               fil_salon=fil_salon)
+                               fil_salon=fil_salon, arret=arret)
         if execution.conserver_demande and not self.retrait_actif:
             execution.rang = rang_demande
         jeton = self._execution.set(execution)
+        # Un enfant synchrone garde le signal de son parent, sans clore son tour.
+        suivi = _arret_courant.set(arret) if arret is not None else None
         try:
             saisie = operation if operation is not None else tache
             if empreinte_demande(saisie) in self.envois_incertains():
@@ -1530,11 +1621,35 @@ class BoucleAgent:
                 rapport.avis = AVIS_DOUBLON
                 rapport.envoi_incertain = True
                 return rapport
-            rapport = self._tourner(execution, ephemere, precedentes or {})
+            try:
+                _verifier_arret()
+                rapport = self._tourner(execution, ephemere, precedentes or {})
+                if arret is not None:
+                    arret.verifier(fin=True)
+            except (_ArretDemande, _OutilDesactive) as exc:
+                if arret is None and _arret_courant.get() is not None:
+                    raise
+                interrompu = isinstance(exc, _ArretDemande)
+                risque = bool(arret and (arret.outil_engage or (interrompu and arret.envois)))
+                avis = str(exc)
+                if interrompu:
+                    avis = "Tour interrompu." if risque else "Tour interrompu avant tout envoi."
+                if risque:
+                    avis += " " + AVIS_DOUBLON
+                rapport = self._rapport(False, None, execution.tours, echec=avis)
+                rapport.interrompu = interrompu
+                rapport.avis = avis
+                rapport.envoi_incertain = risque
+                rapport.outil_appele |= bool(arret and arret.outil_engage)
+                if not ephemere and getattr(self.modele, "_persistant", False):
+                    with self._verrou_fil:
+                        self._recharger_fil = True
             if rapport.envoi_incertain or (rapport.outil_appele and not rapport.termine):
                 self.suspendre_envoi(saisie)
             return rapport
         finally:
+            if suivi is not None:
+                _arret_courant.reset(suivi)
             self._execution.reset(jeton)
 
     def _tourner(self, execution: _Execution, ephemere: bool,
@@ -1578,6 +1693,7 @@ class BoucleAgent:
                 + [{"role": "user", "content": tache}]
             )
             for tour in range(1, self.max_tours + 1):
+                _verifier_arret()
                 if execution.rang is not None:
                     # Chaque appel ajoute sa demande et son résultat après la tâche.
                     debut = len(messages) - 1 - 2 * (tour - 1)
@@ -1660,6 +1776,8 @@ class BoucleAgent:
                 except ModeleError as exc:
                     self._journaler(f"[tour {tour}] échec : {exc}")
                     return self._echouer(tour, str(exc), "gevurah")
+                execution.tours = tour
+                _verifier_arret()
                 self._journaler(f"[tour {tour}] le modèle répond : {_couper(reponse)}")
 
                 # Le débordement : trop de lumière pour le vessel.
@@ -1685,6 +1803,8 @@ class BoucleAgent:
 
                 if reponse.startswith("OUTIL:"):
                     nom, args, erreur = self._analyser_appel(reponse[len("OUTIL:"):])
+                    if nom is not None and erreur is None:
+                        self.outils.verifier_activation(nom)
                     if erreur is not None:
                         observation = erreur
                     elif nom not in self.outils.noms():
@@ -1717,6 +1837,8 @@ class BoucleAgent:
                             if motif is not None:
                                 return self._suspendre_ecriture(tache, tour, motif, ephemere)
                             try:
+                                self.outils.verifier_activation(nom)
+                                _verifier_arret(outil=True)
                                 observation = self.outils.appeler_pour(self, nom, args)
                             except Interruption:
                                 raise
@@ -1735,6 +1857,7 @@ class BoucleAgent:
                             except Exception as exc:  # erreur de l'outil, pas de la boucle
                                 observation = f"erreur de l'outil : {exc}"
                         execution.observations.append(observation)
+                        _verifier_arret()
                         self._journaler(f"[tour {tour}] outil {nom} : {_couper(observation)}")
                     messages.append({"role": "assistant", "content": reponse})
                     messages.append({"role": "user", "content": f"OBSERVATION: {observation}"})
@@ -1771,6 +1894,10 @@ class BoucleAgent:
         """
         execution = self._execution.get()
         verdict = self.capteur.verifier(texte, execution.observations)
+        if execution.arret is not None:
+            execution.arret.verifier(fin=True)
+        else:
+            _verifier_arret()
         if verdict.tenu:
             self._journaler(f"[tour {tour}] fin acceptée")
             if not ephemere:

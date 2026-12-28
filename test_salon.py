@@ -514,6 +514,105 @@ class TestSalon(unittest.IsolatedAsyncioTestCase):
             self.reception(1, "Initiale", "oui", "Libre")
             self.assertFalse(self.app._file_attente)
 
+    async def test_outils_retires_sur_le_vrai_registre_puis_restaures(self):
+        appels = []
+        outils = Outils()
+        outils.enregistrer("ecrire", "noter", lambda: appels.append(1) or "Fait")
+        async with self.discussion('OUTIL: ecrire {}', 'OUTIL: ecrire {}', 'FIN: OK', outils=outils):
+            self.saisir("/tools disable ecrire")
+            self.assertNotIn("ecrire", outils.noms())
+            self.assertEqual(config.charger_config(self.data)["outils_desactives"], ["ecrire"])
+            self.saisir("Inscris le premier nombre")
+            self.assertFalse(appels)
+            self.assertNotIn("  - ecrire", self.modele.prieres[0][0]["content"])
+            self.assertIn("désactivé", str(self.app._historique_salon[-1]))
+            self.saisir("/outils enable ecrire", "Inscris le deuxième nombre")
+            self.assertEqual(appels, [1])
+            self.assertEqual(config.charger_config(self.data)["outils_desactives"], [])
+
+    async def test_commande_locale_en_file_avant_la_prochaine_demande(self):
+        outils = Outils()
+        outils.enregistrer("ecrire", "noter", lambda: "Fait")
+        async with self.discussion("FIN: OK", "FIN: Autre", outils=outils):
+            self.app._file_attente.extend(["/tools disable ecrire", "/tools", "Seconde"])
+            self.saisir("Première")
+            self.assertEqual(len(self.modele.prieres), 2)
+            self.assertNotIn("ecrire", outils.noms())
+            self.assertNotIn("/tools", str(self.modele.prieres))
+            self.assertIn("Outils actifs", str(self.app._historique_salon))
+            self.assertNotIn("introuvable", str(self.app._historique_salon))
+
+    async def test_statut_apres_rejet_puis_reussite(self):
+        async with self.discussion("FIN:", "FIN: Oui"):
+            self.saisir("Rejet")
+            self.assertIn("écartée", self.app._statut_courant)
+            self.saisir("Suite")
+            self.assertIn("prêt", self.app._statut_courant)
+
+    async def test_outils_au_redemarrage_et_sauvegarde_indisponible(self):
+        outils = Outils()
+        outils.enregistrer("ecrire", "noter", lambda: "Fait")
+        async with self.discussion(outils=outils):
+            with patch.object(config, "mettre_a_jour_config", side_effect=OSError("test")):
+                self.saisir("/tools disable ecrire")
+            self.assertIn("Sauvegarde impossible", str(self.app._historique_salon[-1]))
+            self.assertFalse(outils.noms())
+            self.saisir("/tools disable ecrire")
+            nouveaux = Outils()
+            nouveaux.enregistrer("ecrire", "noter", lambda: "Fait")
+            b = BoucleAgent(self.boucle.harnais, self.modele, nouveaux)
+            GolemConversation(b, b.harnais, self.data / "etat.json", "simulé")
+            self.assertNotIn("ecrire", nouveaux.noms())
+
+    async def test_la_file_ne_change_pas_le_salon_de_la_prochaine_question(self):
+        async with self.discussion("FIN: OK"):
+            self.saisir("/queue add /new", "/queue add /undo", "/queue add /stop", "Question")
+            self.assertEqual(self.app._session_id, self.sid)
+            self.assertEqual(len(self.modele.prieres), 1)
+            self.assertEqual(self.modele.prieres[0][-1]["content"], "Question")
+            self.assertEqual(str(self.app._historique_salon).count("hors de la file"), 3)
+
+    async def test_arret_annexe_ne_remplace_pas_la_reponse_copiable(self):
+        async with self.discussion("FIN: Texte initial"):
+            self.saisir("Première")
+
+            def repondre(url, entetes, corps):
+                self.saisir("/stop")
+                return {"choices": [{"message": {"content": "FIN: Annexe tardive"}}]}
+
+            self.boucle.modele = ModeleAPI(model="m", transport=repondre)
+            self.saisir("/btw Information", "/copy")
+            self.copie.assert_called_once_with("Texte initial")
+            self.assertNotIn("Annexe tardive", str(self.app._historique_salon))
+            self.assertEqual(self.boucle._fil, messages("Première", "Texte initial"))
+
+    async def test_arret_apres_retour_sans_effet_ni_fausse_reussite(self):
+        effets = []
+        outils = Outils()
+        outils.enregistrer("ecrire", "écriture", lambda: effets.append("effet") or "fait")
+        async with self.discussion(outils=outils):
+            remises = []
+
+            def repondre(url, entetes, corps):
+                remises.append(corps)
+                if len(remises) == 1:
+                    self.saisir("/stop")
+                    texte = "OUTIL: ecrire {}"
+                else:
+                    texte = "FIN: Autre"
+                return {"choices": [{"message": {"content": texte}}]}
+
+            self.boucle.modele = ModeleAPI(model="m", transport=repondre)
+            self.saisir("Première")
+            self.assertFalse(effets)
+            self.assertFalse(self.boucle._fil)
+            self.assertIn("interrompu", self.app._statut_courant)
+            self.saisir("/retry", "/new", "/resume " + self.sid, "Première")
+            self.assertEqual(len(remises), 1)
+            self.saisir("Autre")
+            self.assertEqual(len(remises), 2)
+            self.assertNotIn("Première", str(remises[-1]))
+
     async def test_remise_unique_sauvegarde_impossible_avant_le_premier_depart(self):
         async with self.discussion("FIN: reçu"):
             with patch.object(config, "sauvegarder_session", side_effect=OSError("test")):

@@ -80,7 +80,7 @@ REGISTRE_COMMANDES: tuple[CommandeDef, ...] = (
     CommandeDef("save", "Session", "Exporter la conversation en Markdown, JSON ou HTML", ("sauver", "export"), "[md|json|html] [fichier]"),
     CommandeDef("copy", "Session", "Copier la dernière réponse (ou la n° N) dans le presse-papiers", ("copier",), "[N]"),
     CommandeDef("compress", "Session", "Compacter le contexte pour libérer de la place", ("compact", "compacter"), "[N | --preview]"),
-    CommandeDef("stop", "Session", "Interrompre immédiatement le tour en cours", ("cancel",)),
+    CommandeDef("stop", "Session", "Arrêter la suite du tour. Un geste déjà engagé peut aboutir", ("cancel",)),
     CommandeDef("btw", "Session", "Poser une question rapide sans toucher au fil principal", (), "<question>"),
     CommandeDef("queue", "Session", "Mettre un message en file d'attente pour la suite", ("q",), "[message|list|clear]"),
     CommandeDef("goal", "Session", "Fixer un objectif durable suivi dans l'en-tête", ("objectif",), "[texte|show|clear]"),

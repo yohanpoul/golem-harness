@@ -32,6 +32,12 @@ Dans le chat du terminal, Golem enregistre le départ possible d’un message av
 
 Cette protection reconnaît le texte identique. Une reformulation, un salon neuf ou une autre connexion à l’éditeur peuvent répéter une action. Avec `--serve`, la protection vaut dans la session en cours. Elle ne permet pas de savoir si le fournisseur a traité ou facturé une demande interrompue.
 
+### Arrêter un tour dans le chat avec interface
+
+Tape `/stop` pour interrompre la suite du tour, y compris une tâche déléguée. Un appel ou un outil déjà engagé peut encore se terminer. Vérifie son résultat avant de recommencer. Le chat reste disponible pour consulter l’état et la file. Les messages en attente reprennent quand l’appel rend la main, ce qui peut prendre du temps si le programme ne répond plus. Utilise `/queue list` pour voir ces messages et `/queue clear` pour vider la file.
+
+`/tools disable ecrire` retire immédiatement l’outil d’écriture du chat. Un autre outil, par exemple celui qui exécute des commandes, peut aussi modifier des fichiers. Vérifie la liste avec `/tools`. Rétablis l’écriture avec `/tools enable ecrire`. Le chat mémorise ce réglage dans son dossier. Pour appliquer le changement après le tour en cours, utilise `/queue add /tools disable ecrire`. Les autres commandes locales se tapent directement.
+
 ### Retrouver la demande après une réponse écartée
 
 Dans le chat du terminal, tu vois l’avancement pendant la réception. Le texte arrive après vérification. Si la réponse est vide ou si Golem ne peut pas vérifier son résultat, il explique le refus. Ton message reste disponible avec cet avis, y compris si tu reprends le salon. Une réponse écartée ne prend pas la place de la dernière réponse valide pour `/copy`. Une relance autorisée reprend la demande une seule fois.

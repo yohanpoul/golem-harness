@@ -51,7 +51,7 @@ except ImportError:  # pas de Textual : le REPL sobre prend le relais
     App = object
     TEXTUAL = False
 
-from runtime import AVIS_DOUBLON, BoucleAgent, ModeleAPI, ModeleCLI, ModeleError, empreinte_demande
+from runtime import AVIS_DOUBLON, ArretTour, BoucleAgent, ModeleAPI, ModeleCLI, ModeleError, empreinte_demande
 import commandes as _cmd
 import config as _config
 import providers as _providers
@@ -1394,7 +1394,7 @@ class GolemConversation(App):
         self._goal = str(cfg.get("goal", "") or "")
         self._file_attente: list[str] = []
         self._operation_en_cours: Optional[str] = None
-        self._outils_sauves: dict[str, object] = {}
+        self._arret: Optional[ArretTour] = None
         self._worker_tour = None
         self._stats_tours = 0
         self._stats_duree = 0.0
@@ -1577,12 +1577,10 @@ class GolemConversation(App):
             return
         analyse = _cmd.analyser_commande_slash(texte)
         zone.text = ""
+        if self._occupe and analyse is not None:
+            self._executer_commande_slash(*analyse)
+            return
         if self._occupe:
-            if analyse and analyse[0] in {
-                "stop", "queue", "status", "context", "usage", "help", "retry", "copy"
-            }:
-                self._executer_commande_slash(*analyse)
-                return
             self._file_attente.append(texte)
             self._ajouter_entree({
                 "type": "note",
@@ -1655,16 +1653,18 @@ class GolemConversation(App):
         self._stats_chars_in += len(texte)
         prompt_eff = self._preparer_prompt_avec_preferences(texte)
         self._occupe = True
+        self._arret = ArretTour()
         self._actions_tour = []
         self._tampon_flux = ""
         self._masquer_flux()
         self._debut_tour = time.monotonic()
         self._texte_etat("réfléchit…")
         if self.is_headless:
-            self._tourner(prompt_eff, ephemere=ephemere, demande=demande, fil=fil)
+            self._tourner(prompt_eff, ephemere=ephemere, demande=demande, fil=fil, arret=self._arret)
         else:
             self._worker_tour = self.run_worker(
-                functools.partial(self._tourner, prompt_eff, ephemere=ephemere, demande=demande, fil=fil),
+                functools.partial(self._tourner, prompt_eff, ephemere=ephemere, demande=demande,
+                                  fil=fil, arret=self._arret),
                 thread=True,
                 exclusive=True,
             )
@@ -1678,26 +1678,19 @@ class GolemConversation(App):
                 pass
 
     def _basculer_outil(self, nom: str, *, activer: bool, persister: bool = True) -> tuple[bool, str]:
-        registre = getattr(self.boucle.outils, "_vases", None)
-        if not isinstance(registre, dict):
-            return False, "registre d'outils indisponible"
-        if activer:
-            if nom in registre:
-                return True, f"outil `{nom}` déjà actif"
-            if nom not in self._outils_sauves:
-                return False, f"outil inconnu ou non désactivé : `{nom}`"
-            registre[nom] = self._outils_sauves.pop(nom)
-        else:
-            if nom not in registre:
-                return False, f"outil introuvable ou déjà désactivé : `{nom}`"
-            self._outils_sauves[nom] = registre.pop(nom)
-        if persister:
-            _config.mettre_a_jour_config(
-                self.chemin_etat.parent,
-                outils_desactives=sorted(self._outils_sauves.keys()),
-            )
+        outils = self.boucle.outils
+        if not outils.basculer(nom, activer=activer):
+            return False, f"Outil inconnu, {nom}."
+        self.boucle.actualiser_outils()
         etat = "activé" if activer else "désactivé"
-        return True, f"outil `{nom}` ({etiquette_outil(nom)}) {etat}"
+        message = f"Outil {nom} ({etiquette_outil(nom)}) {etat}."
+        if persister:
+            try:
+                _config.mettre_a_jour_config(
+                    self.chemin_etat.parent, outils_desactives=outils.desactives())
+            except OSError:
+                return False, message + " Sauvegarde impossible. Ce choix vaut pour cette ouverture."
+        return True, message
 
     def _reinitialiser_session_modele(self) -> None:
         """Invalide toute session modèle chaude pour repartir sur la projection locale."""
@@ -1812,7 +1805,9 @@ class GolemConversation(App):
     def _executer_commande_slash(self, nom: str, args: str) -> None:
         """Exécute toutes les commandes slash (registre complet Hermès Agent)."""
         dossier_data = self.chemin_etat.parent
-        if self._occupe and nom in {"new", "resume", "branch", "undo", "rewind", "compress", "retry"}:
+        if self._occupe and nom not in {
+            "stop", "queue", "status", "context", "usage", "help", "copy", "tools"
+        }:
             self._ajouter_entree({"type": "note", "texte": "Tour en cours. Redemande cette action à la fin."})
             return
 
@@ -1936,17 +1931,18 @@ class GolemConversation(App):
             })
             return
         if nom == "stop":
-            if self._worker_tour is not None:
-                try:
-                    self._worker_tour.cancel()
-                except Exception:
-                    pass
-                self._worker_tour = None
-            _fermer_modele(self.boucle.modele)
-            self._occupe = False
-            self._masquer_flux()
-            self._texte_etat("interrompu")
-            self._ajouter_entree({"type": "note", "texte": "tour interrompu"})
+            if self._arret is None:
+                message = "Aucun tour en cours."
+            elif self._arret.demander():
+                # Attendre le vrai retour du travailleur sans bloquer l'écran
+                # ni libérer le salon au profit d'une deuxième demande.
+                self._masquer_flux()
+                self._texte_etat("arrêt demandé")
+                message = ("Arrêt demandé. Un appel déjà engagé peut encore se terminer. "
+                           "La file reprendra à la fin de ce tour.")
+            else:
+                message = "Résultat déjà validé. Le tour se termine."
+            self._ajouter_entree({"type": "note", "texte": message})
             return
         if nom == "queue":
             morceaux = args.strip().split(None, 1)
@@ -1964,7 +1960,7 @@ class GolemConversation(App):
                 return
             texte_q = morceaux[1] if sous == "add" and len(morceaux) > 1 else args.strip()
             commande = _cmd.analyser_commande_slash(texte_q)
-            if commande and commande[0] in {"copy", "retry"}:
+            if commande and commande[0] != "tools":
                 self._ajouter_entree({"type": "note", "texte": "Tape cette commande directement, hors de la file."})
                 return
             self._file_attente.append(texte_q)
@@ -2349,7 +2345,7 @@ class GolemConversation(App):
                     _, msg = self._basculer_outil(nom_t.strip(), activer=activer)
                     messages.append(msg)
                 self._maj_chrome()
-                self._ajouter_entree({"type": "note", "texte": " ; ".join(messages)})
+                self._ajouter_entree({"type": "note", "texte": " ".join(messages)})
                 return
             noms = []
             try:
@@ -2359,7 +2355,7 @@ class GolemConversation(App):
             lignes = ["**Outils actifs de Golem** *(tape `/tools disable <nom>` ou `/tools enable <nom>`)*"]
             for n in noms:
                 lignes.append(f"- ✓ **{etiquette_outil(n)}** (`{n}`)")
-            for n in sorted(self._outils_sauves.keys()):
+            for n in self.boucle.outils.desactives():
                 lignes.append(f"- ○ **{etiquette_outil(n)}** (`{n}`) *(désactivé)*")
             self._ajouter_entree({"type": "info", "texte": "\n".join(lignes)})
             return
@@ -2756,11 +2752,12 @@ class GolemConversation(App):
             self.query_one("#saisie", TextArea).focus()
 
     def _tourner(self, texte: str, *, fil: list[dict] | None = None, ephemere: bool = False,
-                 demande: dict | None = None) -> None:
+                 demande: dict | None = None, arret: Optional[ArretTour] = None) -> None:
         """Le tour complet de la boucle, hors thread principal."""
         try:
             operation = demande.get("texte") if demande is not None else None
             rapport = self.boucle.tourner(texte, ephemere=ephemere, operation=operation,
+                                          arret=arret,
                                           fil_salon=fil if fil is not None else list(self.boucle._fil))
         except ModeleError as exc:
             self._emettre(self._clore_tour, None, f"échec : {exc}", ephemere, demande)
@@ -2774,6 +2771,7 @@ class GolemConversation(App):
                     demande: dict | None = None) -> None:
         self._occupe = False
         self._operation_en_cours = None
+        self._arret = None
         self._worker_tour = None
         self._tampon_flux = ""
         self._masquer_flux()
@@ -2803,7 +2801,17 @@ class GolemConversation(App):
             origine = next((i for i, e in self._demandes() if e is demande), None)
             self._ecrire_rapport(rapport, ephemere=ephemere, origine=origine)
             self._persister()
-            self._texte_etat(f"prêt · {duree_totale:.1f}s · {datetime.now():%H:%M}")
+            if rapport.termine:
+                statut = "prêt"
+            elif rapport.interrompu:
+                statut = "tour interrompu"
+            elif rapport.reponse_ecartee:
+                statut = "réponse écartée"
+            elif rapport.envoi_incertain or rapport.debordement:
+                statut = "envoi suspendu"
+            else:
+                statut = "échec"
+            self._texte_etat(f"{statut} · {duree_totale:.1f}s · {datetime.now():%H:%M}")
         else:
             self._texte_etat("prêt")
 
@@ -2817,7 +2825,14 @@ class GolemConversation(App):
         self._traitement_file = True
         try:
             while self._file_attente and not self._occupe:
-                self._soumettre_demande(self._file_attente.pop(0))
+                texte = self._file_attente.pop(0)
+                commande = _cmd.analyser_commande_slash(texte)
+                if commande is None:
+                    self._soumettre_demande(texte)
+                elif commande[0] == "tools":
+                    self._executer_commande_slash(*commande)
+                else:
+                    self._ajouter_entree({"type": "note", "texte": "Tape cette commande directement, hors de la file."})
             if not self._occupe:
                 self.query_one("#saisie", TextArea).focus()
         finally:
@@ -2835,6 +2850,8 @@ class GolemConversation(App):
     def _afficher_delta(self, morceau: str) -> None:
         from rich.markup import escape
 
+        if self._arret is not None and self._arret.demande:
+            return
         self._tampon_flux += morceau
         brut = self._tampon_flux.lstrip()
         # Ne jamais afficher en direct un appel d'outil brut OUTIL: {...}
@@ -2913,6 +2930,8 @@ class GolemConversation(App):
             pass  # l'app peut être fermée pendant un tour
 
     def _traiter_evenement(self, carte: dict) -> None:
+        if self._arret is not None and self._arret.demande:
+            return
         p = self._palette()
         if carte["type"] == "reflexion":
             self._tampon_flux = ""
