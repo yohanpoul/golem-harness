@@ -50,6 +50,12 @@ Golem reconnaît certaines formulations françaises et certains repères, comme 
 
 Les messages retrouvés peuvent partir au modèle. Une nouvelle conversation avec `/new` permet de changer de sujet sans reprendre ces échanges. Une demande abrégée de répétition peut être suspendue quand Golem la rattache à un départ incertain.
 
+### Revenir dans un éditeur après une déconnexion
+
+Avec `--serve`, ouvre une nouvelle conversation et redonne les corrections importantes. Le dossier peut conserver des données de travail. Golem ne recharge pas le dialogue précédent, même si l’éditeur l’affiche encore. Les autorisations données pour une conversation prennent fin avec elle. Avant de redemander une action interrompue, vérifie si elle a déjà eu lieu.
+
+Si tu relies ton propre client, utilise l’identifiant renvoyé par `session/new` sur la connexion en cours. Golem annonce `loadSession: false`. Un ancien identifiant ne permet pas de reprendre un échange.
+
 ### Confirmer une action dans un éditeur
 
 Avec `--serve`, Golem demande au client de confirmer une écriture, une commande ou une tâche déléguée. Vérifie la cible et l’action proposées. Tu peux accepter ou refuser une fois, ou appliquer ton choix à toutes les utilisations de cet outil dans cette session. Une lecture déjà autorisée peut continuer pendant l’attente.

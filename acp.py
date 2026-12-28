@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from itertools import count
 from pathlib import Path
 from typing import Callable, Optional
+from uuid import uuid4
 
 from copie_exacte import Copie, commande_copie, decrire_texte
 from noyau import StatutGolem
@@ -75,7 +76,7 @@ DELAIS_PERMISSION = 120
 
 # Ce qu'un client peut demander à l'agent, dit franchement.
 CAPACITES = {
-    "loadSession": True,          # une session reprend l'état de son dossier
+    "loadSession": False,         # l'état du dossier ne contient pas le dialogue à rejouer
     "promptCapabilities": {
         "image": False,           # une image est nommée, pas encore lue
         "audio": False,
@@ -84,6 +85,8 @@ CAPACITES = {
 }
 
 METHODES_INCONNUES = -32601
+PARAMETRES_INVALIDES = -32602
+SESSION_INCONNUE = -32002
 JSON_ILISIBLE = -32700
 INTERNE = -32003
 
@@ -263,14 +266,30 @@ class ServeurACP:
                 resultat = {}
             elif methode == "session/new":
                 resultat = self._nouvelle_session(parametres)
+            elif methode == "session/load":
+                return self._erreur(
+                    METHODES_INCONNUES,
+                    "Impossible de rouvrir cette conversation. Ouvre une nouvelle "
+                    "conversation et rappelle les consignes utiles.", identifiant)
             elif methode == "session/prompt":
-                session = self.sessions.get(parametres.get("sessionId") or "")
-                if session is not None and rang is None:
+                cible = self._identifiant_session(parametres)
+                if not cible:
+                    return self._erreur(PARAMETRES_INVALIDES,
+                                        "Identifiant de conversation manquant ou invalide.",
+                                        identifiant)
+                session = self.sessions.get(cible)
+                if session is None:
+                    return self._erreur(
+                        SESSION_INCONNUE,
+                        "Cette conversation est indisponible sur cette connexion. "
+                        "Vérifie le résultat des actions précédentes avant de recommencer.",
+                        identifiant, {"sessionId": cible})
+                if rang is None:
                     copie = session.recevoir_copie(parametres)
-                if session is not None and copie is not None:
+                if copie is not None:
                     resultat = self._copier(session, copie, annulation)
                 else:
-                    resultat = self._prompt(parametres, annulation, rang)
+                    resultat = self._prompt(session, parametres, annulation, rang)
             elif methode == "session/cancel":
                 self._annuler(parametres)
                 return None
@@ -295,9 +314,15 @@ class ServeurACP:
             "agentInfo": {"name": "Golem", "title": "Golem, agent autonome"},
         }
 
+    @staticmethod
+    def _identifiant_session(parametres: object) -> str:
+        valeur = parametres.get("sessionId") if isinstance(parametres, dict) else None
+        return valeur if isinstance(valeur, str) else ""
+
     def _nouvelle_session(self, parametres: dict) -> dict:
         dossier = Path(parametres.get("cwd") or ".").expanduser()
-        session = Session(f"session-{len(self.sessions) + 1}",
+        # Un client qui se reconnecte peut encore détenir l'identifiant précédent.
+        session = Session(uuid4().hex,
                           self._construire(dossier), dossier / "etat.json")
         # Brancher une seule fois, même si plusieurs demandes se chevauchent.
         session.boucle.brancher(
@@ -370,11 +395,7 @@ class ServeurACP:
             with session.verrou:
                 session.finir_copie(copie)
 
-    def _prompt(self, parametres: dict, annulation=None, rang=None) -> dict:
-        identifiant = parametres.get("sessionId")
-        session = self.sessions.get(identifiant or "")
-        if session is None:
-            return {"stopReason": "end_turn", "error": f"session inconnue : {identifiant}"}
+    def _prompt(self, session: Session, parametres: dict, annulation=None, rang=None) -> dict:
         texte = texte_du_prompt(parametres)
         if not texte:
             return {"stopReason": "end_turn"}
@@ -420,7 +441,7 @@ class ServeurACP:
                 "reparations": rapport.tikkuns}
 
     def _annuler(self, parametres: dict) -> None:
-        session = self.sessions.get(parametres.get("sessionId") or "")
+        session = self.sessions.get(self._identifiant_session(parametres))
         if session is None:
             return
         with self._etat:
@@ -691,8 +712,7 @@ class ServeurACP:
                     # Capturer l'annulation avant de lancer le fil. Le client
                     # peut annuler dès la ligne suivante, avant son démarrage.
                     params = message.get("params")
-                    ident = params.get("sessionId") if isinstance(params, dict) else None
-                    session = self.sessions.get(ident) if isinstance(ident, str) else None
+                    session = self.sessions.get(self._identifiant_session(params))
                     signal = session.annulation if session else None
                     # Numéroter avant de démarrer les fils, sans se fier aux id du client.
                     rang = next(self._ordre)
@@ -725,9 +745,11 @@ class ServeurACP:
         return {"jsonrpc": "2.0", "id": identifiant, "result": resultat}
 
     @staticmethod
-    def _erreur(code: int, message: str, identifiant) -> dict:
-        return {"jsonrpc": "2.0", "id": identifiant,
-                "error": {"code": code, "message": message}}
+    def _erreur(code: int, message: str, identifiant, donnees: Optional[dict] = None) -> dict:
+        erreur: dict = {"code": code, "message": message}
+        if donnees is not None:
+            erreur["data"] = donnees
+        return {"jsonrpc": "2.0", "id": identifiant, "error": erreur}
 
 
 def texte_du_prompt(parametres: dict) -> str:

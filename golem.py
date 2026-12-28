@@ -625,9 +625,9 @@ def servir(args: argparse.Namespace, dossier: Path,
     d'autres programmes conduisent (Zed, le bouton Golem, Orca). stdout est le
     canal du client, si bien que tout diagnostic part à stderr.
 
-    Chaque session monte sa propre boucle : son modèle, ses vases, son capteur,
-    son état. `session/new` avec un dossier pose le dossier dédié au passage
-    (plug and play) et reprend l'état s'il existe (`loadSession`).
+    Chaque session monte sa propre boucle avec son modèle et ses outils.
+    Une nouvelle conversation peut reprendre l’état du dossier. Son fil et
+    les choix de confirmation repartent à zéro à chaque ouverture.
     """
     import acp
 

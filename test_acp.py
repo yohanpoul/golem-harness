@@ -134,7 +134,7 @@ class TestACP(unittest.TestCase):
     def teste_initialize_dit_qui_est_l_agent(self):
         resultat = self.avec_reponse("initialize")["result"]
         self.assertEqual(1, resultat["protocolVersion"])
-        self.assertTrue(resultat["agentCapabilities"]["loadSession"])
+        self.assertFalse(resultat["agentCapabilities"]["loadSession"])
         self.assertFalse(
             resultat["agentCapabilities"]["promptCapabilities"]["image"])
         self.assertEqual("golem", resultat["authMethods"][0]["id"])
@@ -158,9 +158,76 @@ class TestACP(unittest.TestCase):
         self.assertEqual(self.dossier.resolve(), self.serveur.sessions[identifiant].racine)
 
     def teste_prompt_sans_session_dit_le_fait(self):
-        rendu = self.prompt("inconnue")
-        self.assertEqual("end_turn", rendu["stopReason"])
-        self.assertIn("session inconnue", rendu["error"])
+        rendu = self.avec_reponse("session/prompt", {
+            "sessionId": "inconnue", "prompt": [{"type": "text", "text": "Bonjour"}]})
+        self.assertNotIn("result", rendu)
+        self.assertEqual(-32002, rendu["error"]["code"])
+        self.assertEqual({"sessionId": "inconnue"}, rendu["error"]["data"])
+        self.assertIn("conversation", rendu["error"]["message"])
+        self.assertEqual([], self.envois)
+
+    def teste_ouvrir_le_dossier_ne_recharge_pas_la_conversation(self):
+        precedente = self.ouvre()
+        self.prompt(precedente, "Pour le colis, je corrige la date.")
+        etat = self.dossier / "etat.json"
+        avant = etat.read_bytes()
+        autre = acp.ServeurACP(monter)
+        autre._canal = _Canal([])
+        rendu = autre.traite({"id": 41, "method": "session/load", "params": {
+            "sessionId": precedente, "cwd": str(self.dossier), "mcpServers": []}})
+        assert rendu is not None
+        self.assertEqual(-32601, rendu["error"]["code"])
+        self.assertIn("conversation", rendu["error"]["message"])
+        self.assertIn("nouvelle", rendu["error"]["message"])
+        self.assertFalse(autre.sessions)
+        self.assertEqual(avant, etat.read_bytes())
+
+    def teste_un_ancien_identifiant_ne_conduit_pas_la_nouvelle_conversation(self):
+        ancienne = self.ouvre()
+        self.serveur = acp.ServeurACP(monter)
+        self.serveur._canal = _Canal(self.envois)
+        ici = self.ouvre()
+        self.assertNotEqual(ancienne, ici)
+        boucle = self.serveur.sessions[ici].boucle
+        with patch.object(boucle, "tourner") as tour:
+            for texte in ("Poursuis", "/copie-exacte fiche.txt\nAncien texte"):
+                rendu = self.avec_reponse("session/prompt", {
+                    "sessionId": ancienne, "prompt": [{"type": "text", "text": texte}]})
+                self.assertEqual(-32002, rendu["error"]["code"])
+                self.assertEqual(ancienne, rendu["error"]["data"]["sessionId"])
+            tour.assert_not_called()
+        self.assertFalse(self.envois)
+        self.assertFalse((self.dossier / "fiche.txt").exists())
+        self.assertEqual("end_turn", self.prompt(ici)["stopReason"])
+
+    def teste_identifiant_absent_ou_invalide(self):
+        self.ouvre()
+        for params in ({}, {"sessionId": ""}, {"sessionId": 1}, {"sessionId": []},
+                       {"sessionId": {"id": 1}}, ["autre"]):
+            with self.subTest(params=params):
+                rendu = self.avec_reponse("session/prompt", params)
+                self.assertEqual(-32602, rendu["error"]["code"])
+                self.assertIsNone(self.traite("session/cancel", params))
+        self.assertEqual([], self.envois)
+
+    def teste_un_ancien_fil_ne_retire_pas_la_copie_en_attente(self):
+        precedente = self.ouvre()
+        self.serveur = acp.ServeurACP(monter)
+        self.serveur._canal = _Canal(self.envois)
+        actuelle = self.ouvre()
+        cible = self.dossier / "fiche.txt"
+        with self._en_attente(actuelle, "/copie-exacte fiche.txt\nVendredi") as (vote, fin):
+            self.traite("session/cancel", {"sessionId": precedente})
+            retrait = self.avec_reponse("session/prompt", {
+                "sessionId": precedente,
+                "prompt": [{"type": "text", "text": "/annuler-copie fiche.txt"}]})
+            self.assertEqual(-32002, retrait["error"]["code"])
+            self.assertFalse(fin.done())
+            self.assertFalse(cible.exists())
+            self._choisir(vote, "allow-once")
+            self.assertEqual("end_turn", fin.result(3)["stopReason"])
+        self.assertEqual("Vendredi", cible.read_text())
+        self.assertEqual(1, sum("session/request_permission" in s for s in self.envois))
 
     # ── Une course ────────────────────────────────────────────────────
 
@@ -1141,20 +1208,18 @@ class TestACP(unittest.TestCase):
     # ── Le canal entier ───────────────────────────────────────────────
 
     def teste_ecouter_traverse_le_canal_entier(self):
-        entree = io.StringIO()
-        entree.write(json.dumps({"jsonrpc": "2.0", "id": 1,
-                                 "method": "initialize"}) + "\n")
-        entree.write(json.dumps({"jsonrpc": "2.0", "id": 2,
-                                 "method": "session/new",
-                                 "params": {"cwd": str(self.dossier)}}) + "\n")
-        entree.write(json.dumps({"jsonrpc": "2.0", "id": 3,
-                                 "method": "session/prompt",
-                                 "params": {"sessionId": "session-1",
-                                            "prompt": [{"type": "text",
-                                                        "text": "fais"}]}}) + "\n")
         sortie = io.StringIO()
-        entree.seek(0)
-        code = self.serveur.ecouter(entree, sortie)
+
+        def demandes():
+            yield json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}) + "\n"
+            yield json.dumps({"jsonrpc": "2.0", "id": 2, "method": "session/new",
+                              "params": {"cwd": str(self.dossier)}}) + "\n"
+            session = json.loads(sortie.getvalue().splitlines()[-1])["result"]["sessionId"]
+            yield json.dumps({"jsonrpc": "2.0", "id": 3, "method": "session/prompt",
+                              "params": {"sessionId": session,
+                                         "prompt": [{"type": "text", "text": "fais"}]}}) + "\n"
+
+        code = self.serveur.ecouter(demandes(), sortie)
         self.assertEqual(0, code)
         rendus = [json.loads(l) for l in sortie.getvalue().split("\n") if l.strip()]
         methodes = [r.get("method") for r in rendus]
@@ -1425,10 +1490,10 @@ class TestACP(unittest.TestCase):
         sortie = _Canal(self.envois)
         traiter = self.serveur._prompt
 
-        def retarder(params, signal, rang):
+        def retarder(cible, params, signal, rang):
             if rang == 1 and not pret.wait(3):
                 raise TimeoutError("La question indépendante est bloquée.")
-            return traiter(params, signal, rang)
+            return traiter(cible, params, signal, rang)
 
         def entrees():
             for identifiant, texte in [(301, "Je retire la date."), (12, "Quel jour ?")]:
@@ -1582,10 +1647,10 @@ class TestACP(unittest.TestCase):
             if message.get("id") == 77 and "result" in message:
                 termine.set()
 
-        def retarder(params, signal, rang):
+        def retarder(cible, params, signal, rang):
             if acp.texte_du_prompt(params) == "Plus de date.":
                 self.assertTrue(termine.wait(3))
-            return traiter(params, signal, rang)
+            return traiter(cible, params, signal, rang)
 
         def entrees():
             for numero, texte in [(77, "Note la date."), (12, "Plus de date.")]:
