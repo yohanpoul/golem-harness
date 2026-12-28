@@ -34,7 +34,8 @@ from pathlib import Path
 
 from noyau import HarnaisKabbalistique, Inscription
 from capacite import RefusContexte
-from runtime import AVIS_DOUBLON, LIMITE_OBSERVATION, BoucleAgent, EnvoiIncertain, Outils
+from runtime import (AVIS_DOUBLON, LIMITE_OBSERVATION, BoucleAgent,
+                     EnvoiIncertain, Outils, RetourOutil, ecrire_texte)
 
 # Le plafond par défaut de `terminal`, repris du dépôt officiel
 # (`TERMINAL_SCHEMA` : « Max seconds (default 180, foreground max …) »).
@@ -169,18 +170,15 @@ def construire_vases(
     def lire(chemin: str) -> str:
         fichier = _resoudre(chemin)
         if not fichier.is_file():
-            return f"introuvable : {chemin}"
+            return RetourOutil(f"introuvable : {chemin}", absent=chemin)
         contenu = fichier.read_text(encoding="utf-8", errors="replace")
         if len(contenu) > LIMITE_OBSERVATION:
             contenu = contenu[:LIMITE_OBSERVATION] + "\n… (tronqué)"
-        return contenu
+        return RetourOutil(contenu)
 
     # ── Vase 2, ruach : écrire ─────────────────────────────────────
     def ecrire(chemin: str, contenu: str) -> str:
-        fichier = (base / chemin).resolve()
-        fichier.parent.mkdir(parents=True, exist_ok=True)
-        fichier.write_text(contenu, encoding="utf-8")
-        return f"écrit {len(contenu.encode('utf-8'))} octets dans {chemin}"
+        return ecrire_texte(base, chemin, contenu)
 
     # ── Vase 3, neshamah : chercher ────────────────────────────────
     def chercher(motif: str, chemin: str = "") -> str:
@@ -192,7 +190,7 @@ def construire_vases(
         """
         dossiers = _racines_de(chemin)
         if chemin and not any(d.is_dir() for d in dossiers):
-            return f"introuvable : {chemin}"
+            return RetourOutil(f"introuvable : {chemin}", absent=chemin)
         trouve: list[str] = []
         for dossier in dossiers:
             for fichier in sorted(dossier.rglob("*")):
@@ -211,10 +209,10 @@ def construire_vases(
                 if len(trouve) >= LIMITE_RESULTATS:
                     break
         if not trouve:
-            return f"aucune occurrence de « {motif} »"
+            return RetourOutil(f"aucune occurrence de « {motif} »")
 
         suffixe = f"\n… ({len(trouve)} lignes, premières seulement)" if len(trouve) >= LIMITE_RESULTATS else ""
-        return "\n".join(trouve) + suffixe
+        return RetourOutil("\n".join(trouve) + suffixe)
 
     # ── Vase 4, chayah : exécuter ──────────────────────────────────
     def executer(commande: str, workdir: str = "") -> str:
@@ -228,9 +226,9 @@ def construire_vases(
         """
         cible = (base / workdir).resolve() if workdir else base
         if not _aire_de_jeu(cible):
-            return (
-                f"hors du bac à sable : « {workdir} » n'est pas dans le projet ({base})"
-            )
+            return RetourOutil(
+                f"hors du bac à sable : « {workdir} » n'est pas dans le projet ({base})",
+                echec=True)
         avant = _inventaire(cible) if workdir else {}
         dossier = str(cible)
         try:
@@ -239,9 +237,9 @@ def construire_vases(
                 capture_output=True, text=True, timeout=timeout,
             )
         except subprocess.TimeoutExpired:
-            return f"timeout après {timeout} s : {commande}"
+            return RetourOutil(f"timeout après {timeout} s : {commande}", echec=True)
         except OSError as exc:
-            return f"impossible d'exécuter : {exc}"
+            return RetourOutil(f"impossible d'exécuter : {exc}", echec=True)
         sortie = (resultat.stdout or "").rstrip()
         if resultat.stderr and resultat.stderr.strip():
             sortie = f"{sortie}\n{resultat.stderr.strip()}".strip()
@@ -252,7 +250,7 @@ def construire_vases(
             sortie += "\n… (troncé)"
         if workdir:
             sortie = sortie + _trace_des_ecrits(cible, avant)
-        return sortie
+        return RetourOutil(sortie, echec=resultat.returncode != 0)
 
     # ── Vase 5, yechidah : déléguer ──────────────────────────────
     def deleguer(tache: str, contexte: str = "") -> str:
@@ -263,7 +261,8 @@ def construire_vases(
         Elle a ses propres tours et ne partage pas le fil du modèle.
         """
         if fabrique_modele is None:
-            return "déléguer indisponible : aucun modèle n'a été fourni à la construction des vases"
+            return RetourOutil("déléguer indisponible : aucun modèle n'a été fourni à la construction des vases",
+                               echec=True)
         parent = outils.appelant
         permis = [nom for nom in ("lire", "ecrire") if nom in outils.noms()
                   and (parent is None or parent.autorise_delegation(nom))]
@@ -289,12 +288,13 @@ def construire_vases(
         # Transmettre chaque fois le fil complet de l'enfant sur la voie isolée.
         rapport = enfant.tourner(prompt, ephemere=True, conserver_demande=True, _parent=parent)
         if rapport.termine:
-            return f"[délégué, {rapport.tours} tour(s)] {rapport.reponse}"
+            return RetourOutil(f"[délégué, {rapport.tours} tour(s)] {rapport.reponse}")
         if rapport.envoi_incertain:
             raise EnvoiIncertain(AVIS_DOUBLON)
         if rapport.debordement and rapport.avis:
             raise RefusContexte("Délégation suspendue. " + rapport.avis)
-        return (f"[délégué, échec en {rapport.tours} tour(s)] {rapport.echec or 'pas de FIN'}")
+        return RetourOutil(f"[délégué, échec en {rapport.tours} tour(s)] {rapport.echec or 'pas de FIN'}",
+                           echec=True)
 
     # La description porte la signature, sinon le modèle devine les noms
     # d'arguments (la course réelle du 09/12 l'a montré : trois essais avant

@@ -1,0 +1,95 @@
+"""Le texte lu ne décide ni de l'état de l'appel ni de l'existence d'un écrit."""
+import subprocess
+import tempfile
+import unittest
+from importlib.util import find_spec
+from pathlib import Path
+from unittest.mock import patch
+
+from noyau import HarnaisKabbalistique, Inscription
+from outils import construire_vases
+from runtime import BoucleAgent, Capteur, ModeleSimule, construire_outils_defaut
+from ui import PALETTES, analyser_journal, construire_carte_outils
+
+
+class TestResultats(unittest.TestCase):
+    def setUp(self):
+        self.racine = Path(tempfile.mkdtemp(prefix="golem-resultat-"))
+        self.fichier = self.racine / "note.txt"
+
+    def monter(self, *reponses, fabrique=construire_vases):
+        self.journal = []
+        harnais = HarnaisKabbalistique(Inscription(
+            portee="essais", permissions=["lire", "ecrire", "executer", "chercher"]))
+        self.modele = ModeleSimule(list(reponses))
+        return BoucleAgent(harnais, self.modele, fabrique(self.racine),
+                           capteur=Capteur(self.racine), journal=self.journal.append)
+
+    def carte(self):
+        cartes = [analyser_journal(ligne) for ligne in self.journal]
+        action, = [c for c in cartes if c and c["type"] == "outil"]
+        return action
+
+    def test_le_document_ne_porte_pas_de_diagnostic(self):
+        for fabrique in (construire_outils_defaut, construire_vases):
+            for texte in ("erreur de l'outil : non", "écrit 4 octets dans faux.txt", "", "refus de prêt"):
+                with self.subTest(fabrique=fabrique.__name__, texte=texte):
+                    self.fichier.write_text(texte)
+                    b = self.monter('OUTIL: lire {"chemin":"note.txt"}', "FIN: lu", fabrique=fabrique)
+                    self.assertTrue(b.tourner("Lis").termine)
+                    self.assertFalse(self.carte()["echec"])
+                    self.assertEqual("OBSERVATION: " + texte, self.modele.prieres[-1][-1]["content"])
+
+    def test_une_absence_citee_ne_dispense_pas_de_verifier_un_chemin(self):
+        self.fichier.write_text("introuvable : ailleurs.txt")
+        b = self.monter('OUTIL: lire {"chemin":"note.txt"}', "FIN: J'ai créé ailleurs.txt.")
+        self.assertTrue(b.tourner("Lis").reponse_ecartee)
+
+    def test_une_absence_reelle_peut_etre_expliquee(self):
+        for action in ('lire {"chemin":"absent.txt"}', 'chercher {"motif":"a","chemin":"absent.txt"}'):
+            b = self.monter("OUTIL: " + action, "FIN: Ce dossier ne contient pas absent.txt.")
+            self.assertTrue(b.tourner("Interroge").termine)
+            self.assertTrue(self.carte()["echec"])
+
+    def test_la_sortie_du_programme_et_son_code_sont_distincts(self):
+        for code, texte in ((0, "erreur de l'outil : texte imprimé"), (2, "fini")):
+            with self.subTest(code=code):
+                b = self.monter('OUTIL: executer {"commande":"exemple"}', "FIN: Lecture du résultat.")
+                with patch("outils.subprocess.run", return_value=subprocess.CompletedProcess(
+                        ["exemple"], code, stdout=texte, stderr="")):
+                    self.assertTrue(b.tourner("Lis le résultat").termine)
+                self.assertEqual(bool(code), self.carte()["echec"])
+                self.assertEqual(texte, self.carte()["resultat"])
+
+    def test_un_accuse_textuel_ne_confirme_pas_le_geste(self):
+        self.fichier.write_text("ABCD")
+        for fabrique in (construire_outils_defaut, construire_vases):
+            b = self.monter('OUTIL: ecrire {"chemin":"note.txt","contenu":"XXXX"}',
+                            "FIN: fait", fabrique=fabrique)
+            with patch.object(b.outils, "appeler", return_value="écrit 4 octets dans note.txt"):
+                r = b.tourner("Remplace le titre")
+            self.assertTrue(r.envoi_incertain and not r.termine)
+            self.assertEqual("ABCD", self.fichier.read_text())
+            self.assertTrue(self.carte()["echec"])
+
+    def test_le_nom_exact_peut_contenir_le_mot_dans(self):
+        nom = "une lettre dans un pli.txt"
+        for fabrique in (construire_outils_defaut, construire_vases):
+            b = self.monter('OUTIL: ecrire {"chemin":"une lettre dans un pli.txt","contenu":"été"}',
+                            "FIN: fait", fabrique=fabrique)
+            self.assertTrue(b.tourner("Écris").termine)
+            self.assertEqual("été", (self.racine / nom).read_text())
+
+    def test_le_nombre_court_ne_confirme_pas_un_ecrit(self):
+        b = self.monter('OUTIL: ecrire {"chemin":"note.txt","contenu":"été"}', "FIN: fait")
+        with patch.object(Path, "write_text", return_value=2):
+            r = b.tourner("Écris")
+        self.assertTrue(r.envoi_incertain)
+        self.assertTrue(self.carte()["echec"])
+
+    @unittest.skipUnless(find_spec("rich") is not None, "Rich requis pour afficher le panneau")
+    def test_la_carte_suit_le_resultat_constate(self):
+        for texte, echec, signe in (("Erreur citée", False, "✓"), ("fini", True, "✗")):
+            carte = {"vase": "lecture", "resultat": texte, "echec": echec}
+            rendu = construire_carte_outils([carte], 0, PALETTES["sombre"])
+            self.assertIn(signe, str(rendu.renderable))

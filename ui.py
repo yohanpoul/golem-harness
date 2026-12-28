@@ -264,7 +264,8 @@ def construire_jauge_contexte(pct: int, palette: dict[str, str], largeur: int = 
     return f"[{palette['muted']}]contexte local {pct}%[/] " + "".join(morceaux)
 
 
-def formater_ligne_action(vase: str, resultat: str, palette: dict[str, str]) -> str:
+def formater_ligne_action(vase: str, resultat: str, palette: dict[str, str],
+                         *, echec: bool | None = None) -> str:
     """Formate une ligne d'action d'outil pour la carte groupée, avec diff coloré si présent."""
     from rich.markup import escape
 
@@ -274,7 +275,7 @@ def formater_ligne_action(vase: str, resultat: str, palette: dict[str, str]) -> 
 
     lignes = extrait.splitlines() or [""]
     premiere = escape(lignes[0])
-    est_erreur = premiere.lower().startswith(("erreur", "échec", "refus"))
+    est_erreur = echec if echec is not None else premiere.lower().startswith(("erreur", "échec", "refus"))
     icone = f"[{palette['err']}]✗[/]" if est_erreur else f"[{palette['ok']}]✓[/]"
     tete = f"{icone} [b][{palette['text']}]{escape(vase)}[/][/] [{palette['muted']}]{premiere}[/]"
 
@@ -312,7 +313,7 @@ def construire_carte_outils(
         f"[{palette['muted']}]· {duree_s:.1f}s[/]"
     )
     corps_lignes = [
-        formater_ligne_action(a["vase"], a["resultat"], palette)
+        formater_ligne_action(a["vase"], a["resultat"], palette, echec=a.get("echec"))
         for a in actions
     ]
     contenu = Text.from_markup("\n".join(corps_lignes))

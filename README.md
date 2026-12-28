@@ -40,6 +40,12 @@ Après une écriture confirmée, une nouvelle demande peut écrire à nouveau. S
 
 Ce suivi porte sur le dernier texte écrit par cet outil pour chaque chemin résolu. Une commande ou une autre personne peut avoir modifié le fichier depuis. Pour rétablir un contenu dans ce cas, vérifie le fichier et donne un nouvel ordre explicite.
 
+### Vérifier le résultat d’un outil
+
+Dans le chat avec interface, la coche ou la croix indique le résultat de l’appel. L’éditeur reçoit aussi cet état. Un document peut citer une erreur même si sa lecture a réussi. Une commande peut afficher « fini » et signaler un échec.
+
+Pour une écriture ordinaire, Golem contrôle le retour de l’outil, la présence du fichier à l’endroit prévu et sa taille. Deux textes différents peuvent avoir la même taille. Le modèle peut aussi annoncer une écriture sans avoir appelé l’outil. Vérifie le fichier si le contenu compte. Pour recopier un texte à l’identique depuis l’éditeur, utilise `/copie-exacte`, qui relit les octets écrits.
+
 ### Arrêter un tour dans le chat avec interface
 
 Tape `/stop` pour interrompre la suite du tour, y compris une tâche déléguée. Un appel ou un outil déjà engagé peut encore se terminer. Vérifie son résultat avant de recommencer. Le chat reste disponible pour consulter l’état et la file. Les messages en attente reprennent quand l’appel rend la main, ce qui peut prendre du temps si le programme ne répond plus. Utilise `/queue list` pour voir ces messages et `/queue clear` pour vider la file.

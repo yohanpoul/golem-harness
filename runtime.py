@@ -35,6 +35,7 @@ import bisect
 import inspect
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -917,6 +918,33 @@ class OutilInconnu(Exception):
     """Un outil demandé qui n'existe pas dans le registre."""
 
 
+class RetourOutil(str):
+    """Le texte reste utilisable tel quel. Seul l'appel local porte ces faits."""
+
+    echec: bool
+    cible: Optional[Path]
+    absent: Optional[str]
+
+    def __new__(cls, texte: str, *, echec: bool = False, cible: Optional[Path] = None,
+                absent: Optional[str] = None) -> RetourOutil:
+        retour = super().__new__(cls, texte)
+        retour.echec = echec or absent is not None
+        retour.cible = cible
+        retour.absent = absent
+        return retour
+
+
+def ecrire_texte(racine: Path, chemin: str, contenu: str) -> RetourOutil:
+    """Confirmer le retour de l'écriture et sa taille sans relire le contenu."""
+    fichier = (racine / chemin).resolve()
+    fichier.parent.mkdir(parents=True, exist_ok=True)
+    taille = len(contenu.replace("\n", os.linesep).encode("utf-8"))
+    transmis = fichier.write_text(contenu, encoding="utf-8")
+    if transmis != len(contenu) or not fichier.is_file() or fichier.stat().st_size != taille:
+        raise OSError("Écriture non confirmée")
+    return RetourOutil(f"écrit {taille} octets dans {chemin}", cible=fichier)
+
+
 @dataclass
 class Outil:
     nom: str
@@ -1010,17 +1038,14 @@ def construire_outils_defaut(racine: Path) -> Outils:
     def lire(chemin: str) -> str:
         fichier = (Path(racine) / chemin).resolve()
         if not fichier.is_file():
-            return f"introuvable : {chemin}"
+            return RetourOutil(f"introuvable : {chemin}", absent=chemin)
         contenu = fichier.read_text(encoding="utf-8", errors="replace")
         if len(contenu) > LIMITE_OBSERVATION:
             contenu = contenu[:LIMITE_OBSERVATION] + "\n… (tronqué)"
-        return contenu
+        return RetourOutil(contenu)
 
     def ecrire(chemin: str, contenu: str) -> str:
-        fichier = (Path(racine) / chemin).resolve()
-        fichier.parent.mkdir(parents=True, exist_ok=True)
-        fichier.write_text(contenu, encoding="utf-8")
-        return f"écrit {len(contenu.encode('utf-8'))} octets dans {chemin}"
+        return ecrire_texte(Path(racine), chemin, contenu)
 
     # La description porte la signature, sinon le modèle devine les noms
     # d'arguments (la course réelle du 09/12 l'a montré : trois essais avant
@@ -1175,18 +1200,27 @@ class Capteur:
         motifs: list[str] = []
         if not texte:
             motifs.append("FIN sans texte")
+        introuvables: list[str] = []
         for observation in observations:
+            if isinstance(observation, RetourOutil):
+                if observation.absent:
+                    introuvables.append(observation.absent)
+                cible = observation.cible
+                if self.racine is not None and cible is not None and not cible.is_file():
+                    motifs.append(f"écrit mais absent du disque : {cible.name}")
+                # Un document ou une sortie de programme peut citer n'importe
+                # quel message de l'outil. Ne jamais en déduire un événement.
+                continue
+            # Exceptions de la boucle et anciens appels directs du capteur.
             if observation.startswith("erreur de l'outil"):
                 motifs.append(observation)
+            elif observation.startswith("introuvable"):
+                introuvables.append(observation.rsplit(":", 1)[-1].strip())
+            elif self.racine is not None and observation.startswith("écrit ") and " dans " in observation:
+                chemin = observation.rsplit(" dans ", 1)[-1].strip()
+                if not self._existe(chemin):
+                    motifs.append(f"écrit mais absent du disque : {chemin}")
         if self.racine is not None:
-            for observation in observations:
-                if observation.startswith("écrit ") and " dans " in observation:
-                    chemin = observation.rsplit(" dans ", 1)[-1].strip()
-                    if not self._existe(chemin):
-                        motifs.append(f"écrit mais absent du disque : {chemin}")
-            introuvables = [o.rsplit(":", 1)[-1].strip()
-                            for o in observations
-                            if o.startswith("introuvable")]
             # Fragment par fragment : une phrase qui raconte un refus
             # ne promet rien de ce qui y est nommé.
             for fragment in re.split(r"[;!?\n]", texte):
@@ -1933,14 +1967,19 @@ class BoucleAgent:
                             except Exception as exc:  # erreur de l'outil, pas de la boucle
                                 observation = None if geste is not None else f"erreur de l'outil : {exc}"
                         # Ne pas attendre le client sous le verrou du geste.
-                        if observation is None or (geste is not None and
-                                                   (not isinstance(observation, str) or not observation.strip())):
+                        if observation is None:
                             return self._effet_incertain(nom, tour)
                         if geste is not None:
+                            if (not isinstance(observation, RetourOutil) or observation.echec
+                                    or observation.cible != geste[0]):
+                                return self._effet_incertain(nom, tour)
                             execution.ecritures.dernier_texte[geste[0]] = geste[1]
                         execution.observations.append(observation)
                         _verifier_arret()
-                        self._journaler(f"[tour {tour}] outil {nom} : {_couper(observation)}")
+                        echec = (observation.echec if isinstance(observation, RetourOutil)
+                                 else observation.startswith("erreur de l'outil"))
+                        etat = " en échec" if echec else ""
+                        self._journaler(f"[tour {tour}] outil {nom}{etat} : {_couper(observation)}")
                     messages.append({"role": "assistant", "content": reponse})
                     messages.append({"role": "user", "content": f"OBSERVATION: {observation}"})
                     continue

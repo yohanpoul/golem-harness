@@ -250,6 +250,22 @@ class TestACP(unittest.TestCase):
         session = self.ouvre()
         return session, self.serveur.sessions[session].boucle
 
+    def teste_une_absence_citee_et_une_absence_reelle_ont_deux_etats(self):
+        sortie = "introuvable : donnees.txt"
+        session, boucle = self._conversation([
+            'OUTIL: lire {"chemin":"note.txt"}', "FIN: lu",
+            'OUTIL: lire {"chemin":"donnees.txt"}', "FIN: fichier absent",
+        ])
+        boucle.capteur = runtime.Capteur(self.dossier)
+        (self.dossier / "note.txt").write_text(sortie)
+        for texte in ("Lis la note", "Lis les données"):
+            self.assertEqual("end_turn", self.prompt(session, texte)["stopReason"])
+        cartes = [json.loads(e).get("params", {}).get("update", {}) for e in self.envois]
+        lecture, absence = [c for c in cartes if c.get("sessionUpdate") == "tool_call"]
+        self.assertNotEqual(lecture["toolCallId"], absence["toolCallId"])
+        self.assertEqual([sortie, sortie], [lecture["rawOutput"], absence["rawOutput"]])
+        self.assertEqual(["completed", "failed"], [lecture["status"], absence["status"]])
+
     def teste_les_decisions_initiales_survivent_a_plusieurs_tours_de_fil(self):
         for choix in ("moi", "toi"):
             for avant in (12, 13, 14, 63):
