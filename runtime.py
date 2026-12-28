@@ -34,16 +34,19 @@ import atexit
 import bisect
 import inspect
 import hashlib
+import io
 import json
 import os
 import re
+import selectors
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -78,6 +81,10 @@ class ModeleError(Exception):
 
 class EnvoiIncertain(ModeleError):
     """Un départ est possible, sans résultat complet et exploitable."""
+
+
+class _DelaiClient(EnvoiIncertain):
+    """Le client persistant a dépassé le délai de cette demande."""
 
 
 class Interruption(Exception):
@@ -628,6 +635,73 @@ def _prompt_depuis_messages(messages: list[dict]) -> str:
     return "\n\n".join(morceaux)
 
 
+def _lignes_client(entree: int, sortie: int, diagnostic: Optional[int],
+                   paquet: bytes, delai: float):
+    """Échanger sur les tubes POSIX sans attendre une ligne complète pour vérifier l'arrêt."""
+    fin = time.monotonic() + delai
+    reste = memoryview(paquet)
+    tampon = bytearray()
+
+    def attente():
+        _verifier_arret()
+        secondes = fin - time.monotonic()
+        if secondes <= 0:
+            raise _DelaiClient(f"Délai de réponse du client dépassé ({delai:g} s).")
+        return min(0.05, secondes)
+
+    with selectors.DefaultSelector() as tubes:
+        tubes.register(entree, selectors.EVENT_WRITE)
+        tubes.register(sortie, selectors.EVENT_READ)
+        if diagnostic is not None:
+            tubes.register(diagnostic, selectors.EVENT_READ)
+        bloquant = os.get_blocking(entree)
+        os.set_blocking(entree, False)
+        try:
+            while True:
+                actifs = tubes.select(attente())
+                # Examiner ce qui était déjà lisible avant de terminer l'envoi.
+                for cle, _ in sorted(actifs, key=lambda paire: paire[0].fd == entree):
+                    attente()
+                    if cle.fd == entree:
+                        try:
+                            n = os.write(entree, reste)
+                        except BlockingIOError:
+                            continue
+                        if not n:
+                            raise EnvoiIncertain("Envoi incomplet au client.")
+                        reste = reste[n:]
+                        if not reste:
+                            tubes.unregister(entree)
+                        continue
+                    bloc = os.read(cle.fd, 65536)
+                    if cle.fd == diagnostic:
+                        # Un diagnostic volumineux peut bloquer le rédacteur de la réponse.
+                        if not bloc:
+                            tubes.unregister(cle.fd)
+                        continue
+                    if not bloc:
+                        if tampon and not reste:
+                            yield tampon.decode("utf-8")
+                        return
+                    tampon.extend(bloc)
+                    if b"\n" not in bloc:
+                        continue
+                    lignes = tampon.split(b"\n")
+                    tampon = lignes.pop()
+                    for ligne in lignes:
+                        attente()
+                        if reste:
+                            # Les annonces de démarrage ne sont pas une réponse à ce tour.
+                            if ligne.strip():
+                                ev = json.loads(ligne)
+                                if not isinstance(ev, dict) or ev.get("event") == "result":
+                                    raise EnvoiIncertain("Résultat reçu avant la fin de l’envoi.")
+                            continue
+                        yield ligne.decode("utf-8")
+        finally:
+            os.set_blocking(entree, bloquant)
+
+
 class ModeleCLI:
     """Un modèle atteint par un client en ligne de commande (`agy`).
 
@@ -823,10 +897,18 @@ class ModeleCLI:
             # Ne jamais rouvrir le processus pour répéter ce même geste.
             try:
                 _verifier_arret(envoi=True)
-                if proc.stdin.write(paquet) != len(paquet):
-                    raise EnvoiIncertain("Envoi incomplet au client.")
-                proc.stdin.flush()
-                texte = self._lire_resultat(proc.stdout, sur_delta)
+                if (os.name == "posix" and isinstance(proc.stdin, io.TextIOWrapper)
+                        and isinstance(proc.stdout, io.TextIOWrapper)):
+                    diagnostic = proc.stderr.fileno() if proc.stderr is not None else None
+                    flux = _lignes_client(proc.stdin.fileno(), proc.stdout.fileno(), diagnostic,
+                                          paquet.encode("utf-8"), self.timeout)
+                    with closing(flux):
+                        texte = self._lire_resultat(flux, sur_delta)
+                else:
+                    if proc.stdin.write(paquet) != len(paquet):
+                        raise EnvoiIncertain("Envoi incomplet au client.")
+                    proc.stdin.flush()
+                    texte = self._lire_resultat(iter(proc.stdout.readline, ""), sur_delta)
             except _ArretDemande:
                 self._fermer_interne()
                 raise
@@ -841,13 +923,10 @@ class ModeleCLI:
             return texte
 
     @staticmethod
-    def _lire_resultat(flux, sur_delta: Optional[Callable[[str], None]]) -> str:
+    def _lire_resultat(flux: Iterable[str], sur_delta: Optional[Callable[[str], None]]) -> str:
         morceaux: list[str] = []
-        while True:
-            ligne = flux.readline()
+        for ligne in flux:
             _verifier_arret()
-            if not ligne:
-                raise EnvoiIncertain("Fin du flux avant le résultat du client.")
             if not ligne.strip():
                 continue
             ev = json.loads(ligne)
@@ -873,6 +952,7 @@ class ModeleCLI:
                 if not isinstance(texte, str) or not texte.strip():
                     raise EnvoiIncertain("Le client n’a rendu aucun texte.")
                 return texte.strip()
+        raise EnvoiIncertain("Fin du flux avant le résultat du client.")
 
     def prier(
         self,
@@ -1889,10 +1969,13 @@ class BoucleAgent:
                     reponse = self._prier_modele(messages, isole=appel_isole)
                 except RefusContexte as exc:
                     return self._refus_contexte(tour - 1, str(exc), appel_isole, signaler=bool(fil))
-                except EnvoiIncertain:
-                    self._journaler(f"[tour {tour}] {AVIS_DOUBLON}")
-                    rapport = self._echouer(tour, AVIS_DOUBLON, "gevurah")
-                    rapport.avis = AVIS_DOUBLON
+                except EnvoiIncertain as exc:
+                    avis = AVIS_DOUBLON
+                    if isinstance(exc, _DelaiClient):
+                        avis = f"{exc} {avis}"
+                    self._journaler(f"[tour {tour}] {avis}")
+                    rapport = self._echouer(tour, avis, "gevurah")
+                    rapport.avis = avis
                     rapport.envoi_incertain = True
                     return rapport
                 except ModeleError as exc:

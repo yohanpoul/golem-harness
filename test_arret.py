@@ -1,12 +1,17 @@
 """Interruption locale aux frontières de la boucle et des connecteurs."""
 from __future__ import annotations
 
+import os
+import select
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from unittest.mock import Mock, patch
 
 from capacite import Fenetre
 from noyau import HarnaisKabbalistique, Inscription
-from runtime import ArretTour, BoucleAgent, Capteur, ModeleAPI, ModeleCLI, ModeleSimule, Outils
+from runtime import (ArretTour, BoucleAgent, Capteur, EnvoiIncertain, ModeleAPI, ModeleCLI,
+                     ModeleSimule, Outils)
 
 
 def construire(modele, outils=None, **options):
@@ -14,6 +19,94 @@ def construire(modele, outils=None, **options):
     h = HarnaisKabbalistique(Inscription(
         portee="test", permissions=outils.noms(), duree="un essai", proprietaire="test"))
     return BoucleAgent(h, modele, outils, **options)
+
+
+@unittest.skipUnless(os.name == "posix", "tubes du client persistant")
+class TestTubes(unittest.TestCase):
+    @contextmanager
+    def client(self, limite=5):
+        modele = ModeleCLI(["agy"], model="test", timeout=limite)
+        proc = Mock()
+        proc.poll.return_value = None
+        with ExitStack() as fichiers:
+            def tube():
+                lecture, ecriture = os.pipe()
+                return (fichiers.enter_context(os.fdopen(lecture, "r", encoding="utf-8")),
+                        fichiers.enter_context(os.fdopen(ecriture, "w", encoding="utf-8")))
+
+            entree, proc.stdin = tube()
+            proc.stdout, sortie = tube()
+            proc.stderr, erreurs = tube()
+            modele._proc = proc
+            with ThreadPoolExecutor(1) as travail:
+                try:
+                    yield modele, travail, entree, sortie, erreurs
+                finally:
+                    # Même une régression qui attend indéfiniment doit libérer le test.
+                    entree.close()
+                    sortie.close()
+                    erreurs.close()
+            modele.fermer()
+
+    def test_stop_sans_ligne_complete_et_sans_reponse(self):
+        for debut in (b"", b'{"event":"result","rep":"\xc3'):
+            with self.subTest(debut=debut), self.client() as (m, travail, entree, sortie, _):
+                b = construire(m)
+                signal = ArretTour()
+                futur = travail.submit(b.tourner, "Relevé", arret=signal)
+                self.assertTrue(select.select([entree], [], [], 1)[0])
+                self.assertIn("Relevé", entree.readline())
+                if debut:
+                    os.write(sortie.fileno(), debut)
+                signal.demander()
+                r = futur.result(1)
+                self.assertTrue(r.interrompu and r.envoi_incertain)
+                self.assertFalse(r.termine)
+                self.assertIsNone(m._proc)
+                self.assertEqual(0, b.tourner("Relevé").tours)
+
+    def test_delai_meme_si_la_sortie_reste_incomplete(self):
+        with self.client(limite=1) as (m, travail, entree, sortie, _):
+            b = construire(m)
+            futur = travail.submit(b.tourner, "Relevé")
+            self.assertTrue(select.select([entree], [], [], 1)[0])
+            os.write(sortie.fileno(), b'{"event":"result"')
+            r = futur.result(3)
+            self.assertTrue(r.envoi_incertain and not r.termine and not r.interrompu)
+            self.assertIn("délai", (r.avis or "").lower())
+            self.assertIn("doublon", r.avis or "")
+            self.assertIsNone(m._proc)
+            self.assertEqual(0, b.tourner("Relevé").tours)
+
+    def test_delai_sur_une_entree_que_le_client_ne_lit_plus(self):
+        with self.client(limite=1) as (m, travail, entree, _, _diag):
+            futur = travail.submit(m.prier, [{"role": "user", "content": "ab" * 1000000}])
+            self.assertTrue(select.select([entree], [], [], 1)[0])
+            with self.assertRaisesRegex(EnvoiIncertain, "Délai"):
+                futur.result(3)
+            self.assertIsNone(m._proc)
+
+    def test_resultat_sur_un_envoi_encore_incomplet(self):
+        with self.client() as (m, travail, entree, sortie, _):
+            futur = travail.submit(m.prier, [{"role": "user", "content": "ab" * 1000000}])
+            self.assertTrue(select.select([entree], [], [], 1)[0])
+            os.write(sortie.fileno(), b'{"event":"result","result":{"response":"FIN: oui"}}\n')
+            with self.assertRaises(EnvoiIncertain):
+                futur.result(1)
+            self.assertIsNone(m._proc)
+
+    def test_sortie_complete_apres_diagnostic_volumineux(self):
+        with self.client() as (m, travail, entree, sortie, erreurs):
+            futur = travail.submit(m.prier, [{"role": "user", "content": "Début"}])
+            self.assertTrue(select.select([entree], [], [], 1)[0])
+            self.assertIn("Début", entree.readline())
+            os.set_blocking(erreurs.fileno(), False)
+            for _i in range(96):
+                self.assertTrue(select.select([], [erreurs], [], 1)[1])
+                os.write(erreurs.fileno(), b"d" * 4096)
+            os.write(sortie.fileno(), b'{"event":"result","result":{"response":"FIN: oui"}}\n')
+            self.assertEqual("FIN: oui", futur.result(1))
+            self.assertEqual(1, m._tours_session)
 
 
 class TestArret(unittest.TestCase):
