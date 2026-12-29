@@ -160,6 +160,45 @@ class TestResultats(unittest.TestCase):
         self.assertFalse(self.carte()["echec"])
         self.assertIn("note.txt:1: Recherche incomplète.", self.carte()["resultat"])
 
+    def test_apercu_et_modele_recoivent_le_motif_du_texte_meme_si_le_nom_le_contient(self):
+        for nom in ("note.txt", "orme" + "z" * 166 + ".txt"):
+            with self.subTest(nom=nom), tempfile.TemporaryDirectory() as dossier:
+                self.racine = Path(dossier)
+                (self.racine / nom).write_text("x" * 145 + "orme [vert]" + "a" * 15)
+                b = self.monter('OUTIL: chercher {"motif":"orme"}', "FIN: terminé")
+                self.assertTrue(b.tourner("Cherche").termine)
+                observation = self.modele.prieres[-1][-1]["content"]
+                self.assertTrue(observation.startswith("OBSERVATION: " + nom + ":1: "))
+                self.assertIn("orme [vert]", observation)
+                apercu = self.carte()["resultat"]
+                self.assertLessEqual(len(apercu), 120)
+                self.assertIn(".txt:1: ", apercu)
+                self.assertIn("orme [vert]", apercu)
+
+    def test_le_signe_de_coupe_ne_deplace_pas_un_motif_identique(self):
+        self.fichier.write_text("a" * 200 + "… [utile]" + "b" * 200)
+        b = self.monter('OUTIL: chercher {"motif":"…"}', "FIN: terminé")
+        self.assertTrue(b.tourner("Cherche").termine)
+        self.assertIn("… [utile]", self.carte()["resultat"])
+
+    def test_un_avis_de_lecture_partielle_ne_cache_pas_la_premiere_valeur(self):
+        self.fichier.write_text("x" * 180 + "[bleu] orme" + "y" * 200)
+        b = self.monter('OUTIL: chercher {"motif":"orme"}', "FIN: fini")
+        with patch("outils.os.walk") as parcours:
+            def incomplet(dossier, onerror):
+                onerror(OSError("inaccessible"))
+                yield dossier, [], ["note.txt"]
+
+            parcours.side_effect = incomplet
+            self.assertTrue(b.tourner("Cherche").termine)
+        carte = self.carte()
+        self.assertTrue(carte["echec"])
+        self.assertLessEqual(len(carte["resultat"]), 120)
+        self.assertTrue(carte["resultat"].startswith("Recherche incomplète."))
+        self.assertIn("L’absence du motif reste incertaine.", carte["resultat"])
+        self.assertIn("note.txt:1: ", carte["resultat"])
+        self.assertIn("[bleu] orme", carte["resultat"])
+
     def test_le_client_persistant_repart_avec_la_reserve_de_la_recherche(self):
         self.fichier.write_text("orme")
         b = self.monter()

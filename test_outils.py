@@ -5,6 +5,7 @@ vérifient que la copie tient : mêmes noms, mêmes formes d'arguments, mêmes
 garde-fous (délai, troncature, refus bruyant).
 """
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -80,6 +81,63 @@ class TestCinqVases(unittest.TestCase):
     def test_chercher_anonce_l_absence(self):
         resultat = self.vases().appeler("chercher", {"motif": "zik"})
         self.assertIn("aucune occurrence", resultat)
+
+    def test_recherche_garde_le_voisinage_de_la_premiere_occurrence(self):
+        lignes = ["  court abc [1]  ", "x" * 160 + "abc [2]", "[3] abc" + "y" * 400,
+                  "é🧭" * 160 + "[4] abc" + "à" * 175 + "abc [5]"]
+        (self.dossier / "note.txt").write_text("\n".join(lignes))
+        r = self.vases().appeler("chercher", {"motif": "abc"})
+        self.assertEqual(len(lignes), len(r.splitlines()))
+        for i, (source, ligne) in enumerate(zip(lignes, r.splitlines()), 1):
+            with self.subTest(numero=i):
+                adresse = f"note.txt:{i}: "
+                self.assertTrue(ligne.startswith(adresse))
+                extrait = ligne[len(adresse):]
+                self.assertLessEqual(len(extrait), 160)
+                self.assertIn(extrait.strip("…"), source)
+                self.assertIn(f"[{i}]", extrait)
+                self.assertIn("abc", extrait)
+                self.assertEqual(extrait.startswith("…"), i in (2, 4))
+                self.assertEqual(extrait.endswith("…"), i in (3, 4))
+        self.assertEqual("note.txt:1: court abc [1]", r.splitlines()[0])
+
+    def test_espaces_du_motif_et_recherche_vide(self):
+        lignes = ["   blanc", "  ", "blanc  ", "simple"]
+        (self.dossier / "note.txt").write_text("\n".join(lignes))
+        v = self.vases()
+        for motif in ("  ", "  blanc", "blanc  ", ""):
+            with self.subTest(motif=motif):
+                r = v.appeler("chercher", {"motif": motif})
+                trouves = [ligne.split(": ", 1)[1] for ligne in r.splitlines()]
+                self.assertEqual(sum(motif in l for l in lignes), len(trouves))
+                self.assertTrue(all(motif in extrait for extrait in trouves))
+                if not motif:
+                    self.assertEqual([ligne.strip() for ligne in lignes], trouves)
+
+    def test_motif_juste_a_la_limite_ou_trop_long(self):
+        for largeur in (158, 159, 160, 161, 600):
+            with self.subTest(largeur=largeur):
+                motif = "É" + "ê" * (largeur - 2) + "è"
+                (self.dossier / "note.txt").write_text("a" * 220 + motif + "b" * 220)
+                r = self.vases().appeler("chercher", {"motif": motif})
+                extrait = r.split(": ", 1)[1]
+                self.assertLessEqual(len(extrait), 160)
+                if largeur <= 160:
+                    self.assertIn(motif, extrait)
+                else:
+                    self.assertIn(motif[:150], extrait)
+                    self.assertTrue(extrait.endswith("…"))
+
+    def test_le_cadrage_tient_dans_le_volume_json_initial_si_le_motif_y_tient(self):
+        for ligne in ("a" * 149 + "clé [utile]" + "z" * 10,
+                      "a" * 220 + "clé [utile]" + "漢" * 210,
+                      "🧭" * 163 + "clé [utile]"):
+            with self.subTest(fin=ligne[-15:]):
+                (self.dossier / "note.txt").write_text(ligne)
+                r = self.vases().appeler("chercher", {"motif": "clé"})
+                extrait = r.split(": ", 1)[1]
+                self.assertIn("clé [utile]", extrait)
+                self.assertLessEqual(len(json.dumps(extrait)), len(json.dumps(ligne[:160])))
 
     def test_une_recherche_ne_conclut_pas_a_l_absence_apres_une_panne(self):
         with patch.object(Path, "read_text", side_effect=PermissionError("privé-77")):

@@ -70,8 +70,10 @@ VERSION = "V1"
 
 # Coupe de sécurité des sorties d'outils, pour ne pas noyer la boucle.
 LIMITE_OBSERVATION = 4000
+LIMITE_APERCU = 120
 AVIS_RECHERCHE = ("Recherche incomplète. Golem n’a pas pu tout examiner. "
                   "L’absence du motif reste incertaine.")
+AVIS_RECHERCHE_COURT = "Recherche incomplète. L’absence du motif reste incertaine."
 
 
 # ════════════════════════════════════════════════════════════════
@@ -1114,13 +1116,15 @@ class RetourOutil(str):
     echec: bool
     cible: Optional[Path]
     absent: Optional[str]
+    apercu: Optional[str]
 
     def __new__(cls, texte: str, *, echec: bool = False, cible: Optional[Path] = None,
-                absent: Optional[str] = None) -> RetourOutil:
+                absent: Optional[str] = None, apercu: Optional[str] = None) -> RetourOutil:
         retour = super().__new__(cls, texte)
         retour.echec = echec or absent is not None
         retour.cible = cible
         retour.absent = absent
+        retour.apercu = apercu
         return retour
 
 
@@ -2406,7 +2410,9 @@ class BoucleAgent:
             self._journal(ligne)
 
 
-def _couper(texte: str, limite: int = 120) -> str:
+def _couper(texte: str, limite: int = LIMITE_APERCU) -> str:
+    if isinstance(texte, RetourOutil) and texte.apercu is not None:
+        texte = texte.apercu
     texte = " ".join(str(texte).split())
     return texte if len(texte) <= limite else texte[: limite - 1] + "…"
 

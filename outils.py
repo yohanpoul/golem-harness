@@ -29,6 +29,7 @@ pioche.
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -36,8 +37,9 @@ from pathlib import Path
 
 from noyau import HarnaisKabbalistique, Inscription
 from capacite import RefusContexte
-from runtime import (AVIS_DOUBLON, AVIS_RECHERCHE, LIMITE_OBSERVATION, BoucleAgent,
-                     EnvoiIncertain, Outils, RetourOutil, ecrire_texte)
+from runtime import (AVIS_DOUBLON, AVIS_RECHERCHE, AVIS_RECHERCHE_COURT,
+                     LIMITE_APERCU, LIMITE_OBSERVATION, BoucleAgent, EnvoiIncertain,
+                     Outils, RetourOutil, ecrire_texte)
 
 # Le plafond par défaut de `terminal`, repris du dépôt officiel
 # (`TERMINAL_SCHEMA` : « Max seconds (default 180, foreground max …) »).
@@ -47,6 +49,7 @@ DELAI_PAR_DEFAUT = 180
 # assez peu pour ne pas noyer l'observation (même esprit que
 # LIMITE_OBSERVATION, appliqué ici ligne à ligne).
 LIMITE_RESULTATS = 40
+LIMITE_EXTRAIT = 160
 
 # Les tours accordés à un enfant délégué : moins que le parent, car l'enfant
 # reçoit une tâche déjà découpée (comme `max_iterations` chez Hermès).
@@ -56,6 +59,74 @@ TOURS_ENFANT_PAR_DEFAUT = 6
 # l'observation (même logique que LIMITE_RESULTATS).
 LIMITE_INVENTAIRE = 200
 
+
+def _extrait(texte: str, debut: int, largeur: int, limite: int) -> tuple[str, int]:
+    """Centrer sur la première occurrence. Le motif prime sur les marques de coupe."""
+    if len(texte) <= limite:
+        return texte, debut
+    if largeur > limite:
+        return texte[debut:debut + limite - 1] + "…", 0
+    gauche = max(0, min(debut - (limite - largeur) // 2, len(texte) - limite))
+    droite = gauche + limite
+    extrait = texte[gauche:droite]
+    if 0 < gauche < debut:
+        extrait = "…" + extrait[1:]
+    if debut + largeur < droite < len(texte):
+        extrait = extrait[:-1] + "…"
+    return extrait, debut - gauche
+
+
+def _ligne_trouvee(ligne: str, debut: int, largeur: int) -> tuple[str, int]:
+    """Conserver les blancs du motif et borner aussi le coût du voisinage."""
+    if not largeur:
+        return ligne.strip()[:LIMITE_EXTRAIT], 0
+    gauche = min(debut, len(ligne) - len(ligne.lstrip()))
+    droite = max(debut + largeur, len(ligne.rstrip()))
+    texte = ligne[gauche:droite]
+    debut -= gauche
+    if len(texte) <= LIMITE_EXTRAIT:
+        return texte, debut
+
+    # Dans les requêtes JSON, « … » coûte six octets. Resserrer le voisinage
+    # pour tenir dans le volume de l'ancien début de ligne, sans sacrifier
+    # le motif. La requête entière reste contrôlée juste avant l'envoi.
+    budget = len(json.dumps(ligne.strip()[:LIMITE_EXTRAIT]))
+    entier, position = _extrait(texte, debut, largeur, LIMITE_EXTRAIT)
+    if len(json.dumps(entier)) <= budget or largeur >= LIMITE_EXTRAIT:
+        return entier, position
+    bas, haut = largeur, LIMITE_EXTRAIT - 1
+    while bas < haut:
+        milieu = (bas + haut + 1) // 2
+        extrait, _ = _extrait(texte, debut, largeur, milieu)
+        if len(json.dumps(extrait)) <= budget:
+            bas = milieu
+        else:
+            haut = milieu - 1
+    return _extrait(texte, debut, largeur, bas)
+
+
+def _apercu_recherche(adresse: str, extrait: str, debut: int, largeur: int,
+                      incomplet: bool) -> str | None:
+    """Recadrer le premier résultat si le journal en perdrait la fin."""
+    avis = AVIS_RECHERCHE + " " if incomplet else ""
+    premier = avis + adresse + extrait
+    if len(premier) < LIMITE_APERCU:
+        return None
+    if len(premier) == LIMITE_APERCU:
+        return premier
+    if incomplet:
+        avis = AVIS_RECHERCHE_COURT + " "
+    place = LIMITE_APERCU - len(avis)
+    # Laisser si possible huit caractères de chaque côté du motif, même
+    # après l’avis. Abréger le chemin par la gauche pour garder le numéro.
+    contexte = min(len(extrait), max(place // 2, largeur + 16))
+    disponible = max(8, place - contexte)
+    if len(adresse) > disponible:
+        adresse = "…" + adresse[-(disponible - 1):]
+    # La position vient du fichier. Le chemin ou un signe de coupe ajouté
+    # par Golem pourrait lui-même contenir le motif.
+    texte, _ = _extrait(extrait, debut, largeur, place - len(adresse))
+    return avis + adresse + texte
 
 
 def _relatif(fichier: Path, racines: list[Path]) -> str:
@@ -186,7 +257,7 @@ def construire_vases(
     def chercher(motif: str, chemin: str = "") -> str:
         """Cherche un motif dans le projet, comme `search_files` chez Hermès.
 
-        Rend « fichier:ligne: texte » pour chaque occurrence, jusqu'à
+        Rend « fichier:ligne: texte » pour chaque ligne trouvée, jusqu'à
         LIMITE_RESULTATS. Les fichiers cachés et le dossier `.git` sont écartés :
         une recherche qui rend le dépôt entier ne guide personne.
         """
@@ -194,6 +265,7 @@ def construire_vases(
         if chemin and not any(d.is_dir() for d in dossiers):
             return RetourOutil(f"introuvable : {chemin}", absent=chemin)
         trouve: list[str] = []
+        premier = None
         incomplet = False
 
         def noter_panne(_erreur: OSError) -> None:
@@ -220,9 +292,14 @@ def construire_vases(
                     noter_panne(exc)
                     continue
                 for numero, ligne in enumerate(lignes, start=1):
-                    if motif in ligne:
+                    debut = ligne.find(motif)
+                    if debut >= 0:
                         montre = _relatif(fichier, racines)
-                        trouve.append(f"{montre}:{numero}: {ligne.strip()[:160]}")
+                        adresse = f"{montre}:{numero}: "
+                        extrait, position = _ligne_trouvee(ligne, debut, len(motif))
+                        if motif and not trouve:
+                            premier = (adresse, extrait, position)
+                        trouve.append(adresse + extrait)
                         if len(trouve) >= LIMITE_RESULTATS:
                             break
                 if len(trouve) >= LIMITE_RESULTATS:
@@ -233,7 +310,8 @@ def construire_vases(
         suffixe = f"\n… ({len(trouve)} lignes, premières seulement)" if len(trouve) >= LIMITE_RESULTATS else ""
         if incomplet:
             trouve.insert(0, AVIS_RECHERCHE)
-        return RetourOutil("\n".join(trouve) + suffixe, echec=incomplet)
+        apercu = _apercu_recherche(*premier, len(motif), incomplet) if premier else None
+        return RetourOutil("\n".join(trouve) + suffixe, echec=incomplet, apercu=apercu)
 
     # ── Vase 4, chayah : exécuter ──────────────────────────────────
     def executer(commande: str, workdir: str = "") -> str:

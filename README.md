@@ -50,6 +50,8 @@ Si une panne empêche la lecture d’un fichier, Golem signale l’échec au mod
 
 Si une recherche rencontre un fichier ou un dossier illisible, Golem indique « Recherche incomplète » et conserve les lignes trouvées ailleurs. Même si le modèle répond que le mot est absent, il peut se trouver dans la partie inaccessible. La recherche ignore les fichiers et dossiers cachés et affiche au plus 40 lignes de résultats.
 
+Sur une longue ligne, Golem garde jusqu’à 160 caractères autour de la première occurrence. L’aperçu de l’outil montre jusqu’à 120 caractères, adresse et avertissement compris. Un nom long peut y être abrégé. Si le motif lui-même dépasse la place disponible, tu n’en vois que le début. Consulte la ligne d’origine pour vérifier les espaces, la suite du texte ou une autre occurrence.
+
 Pour une écriture ordinaire, Golem contrôle le retour de l’outil, la présence du fichier à l’endroit prévu et sa taille. Deux textes différents peuvent avoir la même taille. Le modèle peut aussi annoncer une écriture sans avoir appelé l’outil. Vérifie le fichier si le contenu compte. Pour recopier un texte à l’identique depuis l’éditeur, utilise `/copie-exacte`, qui relit les octets écrits.
 
 ### Arrêter un tour dans le chat avec interface
