@@ -48,6 +48,8 @@ Dans le chat avec interface, la coche ou la croix indique le résultat de l’ap
 
 Si une panne empêche la lecture d’un fichier, Golem signale l’échec au modèle sans transmettre le détail technique de cette panne. Si la réponse est écartée, vérifie le chemin et l’accès au fichier. Les autres actions ont pu aboutir, notamment une écriture juste avant la lecture.
 
+Si une recherche rencontre un fichier ou un dossier illisible, Golem indique « Recherche incomplète » et conserve les lignes trouvées ailleurs. Même si le modèle répond que le mot est absent, il peut se trouver dans la partie inaccessible. La recherche ignore les fichiers et dossiers cachés et affiche au plus 40 lignes de résultats.
+
 Pour une écriture ordinaire, Golem contrôle le retour de l’outil, la présence du fichier à l’endroit prévu et sa taille. Deux textes différents peuvent avoir la même taille. Le modèle peut aussi annoncer une écriture sans avoir appelé l’outil. Vérifie le fichier si le contenu compte. Pour recopier un texte à l’identique depuis l’éditeur, utilise `/copie-exacte`, qui relit les octets écrits.
 
 ### Arrêter un tour dans le chat avec interface

@@ -29,12 +29,14 @@ pioche.
 
 from __future__ import annotations
 
+import os
+import stat
 import subprocess
 from pathlib import Path
 
 from noyau import HarnaisKabbalistique, Inscription
 from capacite import RefusContexte
-from runtime import (AVIS_DOUBLON, LIMITE_OBSERVATION, BoucleAgent,
+from runtime import (AVIS_DOUBLON, AVIS_RECHERCHE, LIMITE_OBSERVATION, BoucleAgent,
                      EnvoiIncertain, Outils, RetourOutil, ecrire_texte)
 
 # Le plafond par défaut de `terminal`, repris du dépôt officiel
@@ -192,13 +194,30 @@ def construire_vases(
         if chemin and not any(d.is_dir() for d in dossiers):
             return RetourOutil(f"introuvable : {chemin}", absent=chemin)
         trouve: list[str] = []
+        incomplet = False
+
+        def noter_panne(_erreur: OSError) -> None:
+            nonlocal incomplet
+            incomplet = True
+
         for dossier in dossiers:
-            for fichier in sorted(dossier.rglob("*")):
-                if not fichier.is_file() or any(p.startswith(".") for p in fichier.parts):
-                    continue
+            if len(trouve) >= LIMITE_RESULTATS:
+                break
+            if any(p.startswith(".") for p in dossier.parts):
+                continue
+            # rglob peut passer silencieusement sur un dossier inaccessible.
+            # Garder le même ordre de chemins avant de prendre les premières lignes.
+            fichiers: list[Path] = []
+            for chemin_base, sous_dossiers, noms in os.walk(dossier, onerror=noter_panne):
+                sous_dossiers[:] = [n for n in sous_dossiers if not n.startswith(".")]
+                fichiers.extend(Path(chemin_base) / n for n in noms if not n.startswith("."))
+            for fichier in sorted(fichiers):
                 try:
+                    if not stat.S_ISREG(fichier.stat().st_mode):
+                        continue
                     lignes = fichier.read_text(encoding="utf-8", errors="replace").splitlines()
-                except OSError:
+                except OSError as exc:
+                    noter_panne(exc)
                     continue
                 for numero, ligne in enumerate(lignes, start=1):
                     if motif in ligne:
@@ -208,11 +227,13 @@ def construire_vases(
                             break
                 if len(trouve) >= LIMITE_RESULTATS:
                     break
-        if not trouve:
+        if not trouve and not incomplet:
             return RetourOutil(f"aucune occurrence de « {motif} »")
 
         suffixe = f"\n… ({len(trouve)} lignes, premières seulement)" if len(trouve) >= LIMITE_RESULTATS else ""
-        return RetourOutil("\n".join(trouve) + suffixe)
+        if incomplet:
+            trouve.insert(0, AVIS_RECHERCHE)
+        return RetourOutil("\n".join(trouve) + suffixe, echec=incomplet)
 
     # ── Vase 4, chayah : exécuter ──────────────────────────────────
     def executer(commande: str, workdir: str = "") -> str:

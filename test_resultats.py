@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from noyau import HarnaisKabbalistique, Inscription
 from outils import construire_vases
-from runtime import BoucleAgent, Capteur, ModeleSimule, construire_outils_defaut
+from runtime import BoucleAgent, Capteur, ModeleCLI, ModeleSimule, construire_outils_defaut
 from ui import PALETTES, analyser_journal, construire_carte_outils
 
 
@@ -139,6 +139,67 @@ class TestResultats(unittest.TestCase):
             b = self.monter("OUTIL: " + action, "FIN: Ce dossier ne contient pas absent.txt.")
             self.assertTrue(b.tourner("Interroge").termine)
             self.assertTrue(self.carte()["echec"])
+
+    def test_la_recherche_partielle_previent_meme_si_le_modele_l_ignore(self):
+        self.fichier.write_text("orme")
+        b = self.monter('OUTIL: chercher {"motif":"orme"}', "FIN: Rien trouvé.", "FIN: suite")
+        with patch.object(Path, "read_text", side_effect=PermissionError("privé-77")):
+            r = b.tourner("Cherche", conserver_demande=True)
+        self.assertTrue(self.carte()["echec"])
+        self.assertTrue(self.modele.prieres[1][-1]["content"].startswith("ERREUR: Recherche incomplète."))
+        self.assertTrue(r.reponse.startswith("Recherche incomplète."))
+        self.assertIn("Rien trouvé.", r.reponse)
+        self.assertEqual("suite", b.tourner("Continue").reponse)
+        self.assertEqual(r.reponse, self.modele.prieres[-1][-2]["content"])
+        self.assertNotIn("privé-77", str((r, self.journal, self.modele.prieres)))
+
+    def test_une_recherche_peut_citer_l_avis(self):
+        self.fichier.write_text("Recherche incomplète.")
+        b = self.monter('OUTIL: chercher {"motif":"Recherche"}', "FIN: Voici la citation.")
+        self.assertEqual("Voici la citation.", b.tourner("Cherche").reponse)
+        self.assertFalse(self.carte()["echec"])
+        self.assertIn("note.txt:1: Recherche incomplète.", self.carte()["resultat"])
+
+    def test_le_client_persistant_repart_avec_la_reserve_de_la_recherche(self):
+        self.fichier.write_text("orme")
+        b = self.monter()
+        client = ModeleCLI(["agy"], model="test")
+        b.modele = client
+        transmis = []
+        reponses = iter(['OUTIL: chercher {"motif":"orme"}', "FIN: Rien trouvé.", "FIN: suite"])
+
+        def envoyer(messages, sur_delta=None):
+            transmis.append(client._message_pour_session(messages))
+            client._tours_session += 1
+            return next(reponses)
+
+        with patch.object(client, "_prier_persistant", side_effect=envoyer):
+            with patch.object(Path, "read_text", side_effect=OSError("privé-77")):
+                premier = b.tourner("Cherche", conserver_demande=True)
+            self.assertEqual("suite", b.tourner("Continue").reponse)
+        self.assertEqual(3, len(transmis))
+        self.assertIn("Recherche incomplète.", transmis[-1])
+        self.assertIn(premier.reponse, transmis[-1])
+        self.assertNotIn("privé-77", str(transmis))
+
+    def test_un_echec_de_recherche_avant_toute_ligne_ne_publie_pas_le_diagnostic(self):
+        b = self.monter('OUTIL: chercher {"motif":"orme"}', "FIN: Rien trouvé.")
+        with patch.object(b.outils, "appeler", side_effect=OSError("privé-77")):
+            r = b.tourner("Cherche", conserver_demande=True)
+        self.assertTrue(r.reponse_ecartee)
+        self.assertTrue(r.avis.startswith("Recherche incomplète."))
+        self.assertNotIn("privé-77", str((r, self.journal, b._fil, self.modele.prieres)))
+        self.assertTrue(self.carte()["echec"])
+
+    def test_recherche_partielle_avant_refus_de_contexte(self):
+        self.fichier.write_text("orme")
+        b = self.monter('OUTIL: chercher {"motif":"orme"}', "FIN: inutilisée")
+        b.seuil_debordement = len(b.prompt_constitution()) + 15
+        with patch.object(Path, "read_text", side_effect=PermissionError("privé-77")):
+            r = b.tourner("Cherche", conserver_demande=True)
+        self.assertTrue(r.debordement)
+        self.assertIn("Recherche incomplète.", r.avis)
+        self.assertEqual(1, len(self.modele.prieres))
 
     def test_la_sortie_du_programme_et_son_code_sont_distincts(self):
         for code, texte in ((0, "erreur de l'outil : texte imprimé"), (2, "fini")):

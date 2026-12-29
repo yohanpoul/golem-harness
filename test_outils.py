@@ -8,6 +8,7 @@ garde-fous (délai, troncature, refus bruyant).
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from outils import (
     DELAI_PAR_DEFAUT,
@@ -80,6 +81,52 @@ class TestCinqVases(unittest.TestCase):
         resultat = self.vases().appeler("chercher", {"motif": "zik"})
         self.assertIn("aucune occurrence", resultat)
 
+    def test_une_recherche_ne_conclut_pas_a_l_absence_apres_une_panne(self):
+        with patch.object(Path, "read_text", side_effect=PermissionError("privé-77")):
+            r = self.vases().appeler("chercher", {"motif": "fragment"})
+        self.assertTrue(r.echec)
+        self.assertIn("Recherche incomplète.", r)
+        self.assertNotIn("aucune occurrence", r)
+        self.assertNotIn("privé-77", r)
+
+    def test_les_lignes_accessibles_restent_dans_l_ordre_meme_apres_une_panne(self):
+        source = Path(tempfile.mkdtemp(prefix="golem-autre-source-"))
+        (source / "source.txt").write_text("ok trois")
+        (self.dossier / "a").mkdir()
+        (self.dossier / "a/debut.txt").write_text("ok un")
+        (self.dossier / "z.txt").write_text("ok deux")
+        lire = Path.read_text
+
+        def partiel(f, **kw):
+            if f.name == "note.txt":
+                raise OSError("privé-77")
+            return lire(f, **kw)
+
+        with patch.object(Path, "read_text", partiel):
+            r = self.vases(coffre=source).appeler("chercher", {"motif": "ok"})
+        self.assertTrue(r.echec)
+        self.assertEqual(["a/debut.txt:1: ok un", "z.txt:1: ok deux", "source.txt:1: ok trois"],
+                         r.splitlines()[-3:])
+        self.assertNotIn("privé-77", r)
+
+    def test_un_dossier_illisible_est_signale_sauf_si_exclu(self):
+        import os
+        scanner = os.scandir
+
+        def sans_acces(dossier):
+            if Path(dossier).name in (".cache", "illisible"):
+                raise PermissionError("privé-77")
+            return scanner(dossier)
+
+        (self.dossier / ".cache").mkdir()
+        with patch("os.scandir", sans_acces):
+            self.assertFalse(self.vases().appeler("chercher", {"motif": "fragment"}).echec)
+            (self.dossier / "illisible").mkdir()
+            r = self.vases().appeler("chercher", {"motif": "fragment"})
+        self.assertTrue(r.echec)
+        self.assertIn("note.txt:2:", r)
+        self.assertNotIn("privé-77", r)
+
     def test_chercher_respecte_le_plafond_de_lignes(self):
         for numero in range(LIMITE_RESULTATS + 5):
             (self.dossier / f"f{numero}.txt").write_text(f"motif {numero}\n", encoding="utf-8")
@@ -87,6 +134,14 @@ class TestCinqVases(unittest.TestCase):
         corps = resultat.split("\n… (")[0]
         self.assertLessEqual(len(corps.splitlines()), LIMITE_RESULTATS)
         self.assertIn("premières seulement", resultat)
+
+    def test_le_plafond_de_recherche_vaut_pour_toutes_les_sources_ensemble(self):
+        autre = Path(tempfile.mkdtemp(prefix="golem-autre-source-"))
+        (autre / "suite.txt").write_text("orme")
+        self.dossier.joinpath("notes.txt").write_text("orme\n" * LIMITE_RESULTATS)
+        r = self.vases(coffre=autre).appeler("chercher", {"motif": "orme"})
+        self.assertNotIn("suite.txt", r)
+        self.assertEqual(LIMITE_RESULTATS, r.count(": orme"))
 
     def test_le_parametre_noms_limite_les_vases(self):
         # Un enfant délégué ne reçoit que ses deux premiers vases.

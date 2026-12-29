@@ -70,6 +70,8 @@ VERSION = "V1"
 
 # Coupe de sécurité des sorties d'outils, pour ne pas noyer la boucle.
 LIMITE_OBSERVATION = 4000
+AVIS_RECHERCHE = ("Recherche incomplète. Golem n’a pas pu tout examiner. "
+                  "L’absence du motif reste incertaine.")
 
 
 # ════════════════════════════════════════════════════════════════
@@ -1524,6 +1526,7 @@ class _Execution:
     ecritures: _Ecritures = field(default_factory=_Ecritures)
     appels: list[Appel] = field(default_factory=list)
     panne_lecture: bool = False
+    recherche_incomplete: bool = False
     conserver_demande: bool = False
     rang: Optional[int] = None
     historique_incomplet: bool = False
@@ -1828,6 +1831,8 @@ class BoucleAgent:
                 self._recharger_fil = True
         if execution.observations and not delegue:
             avis += " Vérifie le résultat de l’action précédente avant de réessayer."
+        if execution.recherche_incomplete:
+            avis = AVIS_RECHERCHE + " " + avis
         rapport = self._rapport(False, None, tours, debordement=True, echec=avis)
         if not tours and signaler and execution.rang is not None:
             with self._verrou_fil:
@@ -2159,6 +2164,8 @@ class BoucleAgent:
                                     # Seule la panne réelle déclenche l'avis, jamais une citation.
                                     execution.panne_lecture = True
                                     observation = "erreur de l'outil : lecture impossible"
+                                elif nom == "chercher":
+                                    observation = "erreur de l'outil : " + AVIS_RECHERCHE
                                 else:
                                     observation = None if geste is not None else f"erreur de l'outil : {exc}"
                         # Ne pas attendre le client sous le verrou du geste.
@@ -2173,6 +2180,9 @@ class BoucleAgent:
                         _verifier_arret()
                         echec = (observation.echec if isinstance(observation, RetourOutil)
                                  else observation.startswith("erreur de l'outil"))
+                        if nom == "chercher" and echec and not (
+                                isinstance(observation, RetourOutil) and observation.absent is not None):
+                            execution.recherche_incomplete = True
                         etat = " en échec" if echec else ""
                         self._journaler(f"[tour {tour}] outil {nom}{etat} : {_couper(observation)}")
                     # Même état que le client. Le contenu d'un fichier peut
@@ -2219,8 +2229,10 @@ class BoucleAgent:
             _verifier_arret()
         if verdict.tenu:
             self._journaler(f"[tour {tour}] fin acceptée")
+            if execution.recherche_incomplete:
+                texte = AVIS_RECHERCHE + "\n\nRéponse du modèle\n\n" + texte
             if not ephemere:
-                self._garder(execution.tache, texte)
+                self._garder(execution.tache, texte, reconstruire=execution.recherche_incomplete)
             return self._rapport(termine=True, reponse=texte, tours=tour)
         motifs = " ; ".join(verdict.motifs)
         self._journaler(f"[tour {tour}] la fin est refusée : {motifs}")
@@ -2230,14 +2242,18 @@ class BoucleAgent:
             if execution.panne_lecture:
                 avis = ("Réponse écartée. Une lecture a échoué. Vérifie le chemin et l’accès au fichier. "
                         "Aucun renvoi automatique.")
-                if len(execution.observations) > 1:
-                    avis += " Vérifie aussi le résultat des autres actions."
+            elif execution.recherche_incomplete:
+                avis = "Réponse écartée. Vérifie l’accès aux fichiers. Aucun renvoi automatique."
             else:
                 raison = ("le modèle a renvoyé une réponse vide" if not texte
                           else "le résultat annoncé n’a pas pu être vérifié")
                 avis = f"Réponse écartée car {raison}. Aucun renvoi automatique."
                 if rapport.outil_appele:
                     avis += " Une action a pu avoir lieu. Vérifie le résultat avant toute nouvelle tentative."
+            if execution.recherche_incomplete:
+                avis = AVIS_RECHERCHE + " " + avis
+            if (execution.panne_lecture or execution.recherche_incomplete) and len(execution.observations) > 1:
+                avis += " Vérifie aussi le résultat des autres actions."
             # Conserver ce que la personne a dit et ce qui lui est effectivement
             # signalé. La réponse refusée ne doit pas revenir via le modèle.
             if execution.fil_salon is None:
