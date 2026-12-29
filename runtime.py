@@ -1523,6 +1523,7 @@ class _Execution:
     observations: list[str] = field(default_factory=list)
     ecritures: _Ecritures = field(default_factory=_Ecritures)
     appels: list[Appel] = field(default_factory=list)
+    panne_lecture: bool = False
     conserver_demande: bool = False
     rang: Optional[int] = None
     historique_incomplet: bool = False
@@ -2153,7 +2154,13 @@ class BoucleAgent:
                             except EnvoiIncertain:
                                 observation = None
                             except Exception as exc:  # erreur de l'outil, pas de la boucle
-                                observation = None if geste is not None else f"erreur de l'outil : {exc}"
+                                if nom == "lire":
+                                    # Le diagnostic du système peut contenir un chemin local.
+                                    # Seule la panne réelle déclenche l'avis, jamais une citation.
+                                    execution.panne_lecture = True
+                                    observation = "erreur de l'outil : lecture impossible"
+                                else:
+                                    observation = None if geste is not None else f"erreur de l'outil : {exc}"
                         # Ne pas attendre le client sous le verrou du geste.
                         if observation is None:
                             return self._effet_incertain(nom, tour)
@@ -2220,11 +2227,17 @@ class BoucleAgent:
         rapport = self._echouer(tour, f"capteur : {motifs}", "yesod")
         rapport.reponse_ecartee = True
         if execution.conserver_demande or execution.fil_salon is not None:
-            raison = ("le modèle a renvoyé une réponse vide" if not texte
-                      else "le résultat annoncé n’a pas pu être vérifié")
-            avis = f"Réponse écartée car {raison}. Aucun renvoi automatique."
-            if rapport.outil_appele:
-                avis += " Une action a pu avoir lieu. Vérifie le résultat avant toute nouvelle tentative."
+            if execution.panne_lecture:
+                avis = ("Réponse écartée. Une lecture a échoué. Vérifie le chemin et l’accès au fichier. "
+                        "Aucun renvoi automatique.")
+                if len(execution.observations) > 1:
+                    avis += " Vérifie aussi le résultat des autres actions."
+            else:
+                raison = ("le modèle a renvoyé une réponse vide" if not texte
+                          else "le résultat annoncé n’a pas pu être vérifié")
+                avis = f"Réponse écartée car {raison}. Aucun renvoi automatique."
+                if rapport.outil_appele:
+                    avis += " Une action a pu avoir lieu. Vérifie le résultat avant toute nouvelle tentative."
             # Conserver ce que la personne a dit et ce qui lui est effectivement
             # signalé. La réponse refusée ne doit pas revenir via le modèle.
             if execution.fil_salon is None:

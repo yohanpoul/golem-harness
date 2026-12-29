@@ -1,7 +1,9 @@
 """Le texte lu ne décide ni de l'état de l'appel ni de l'existence d'un écrit."""
 import subprocess
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
@@ -66,6 +68,71 @@ class TestResultats(unittest.TestCase):
         self.assertEqual("ERREUR: erreur de l'outil : lecture impossible",
                          self.modele.prieres[1][-1]["content"])
         self.assertTrue(self.carte()["echec"])
+
+    def test_le_detail_local_de_la_panne_ne_quitte_pas_la_lecture(self):
+        for fabrique in (construire_outils_defaut, construire_vases):
+            with self.subTest(fabrique=fabrique.__name__):
+                self.fichier.write_text("contenu")
+                b = self.monter('OUTIL: lire {"chemin":"note.txt"}', "FIN: contenu inventé",
+                                "FIN: suite", fabrique=fabrique)
+                with patch.object(Path, "read_text", side_effect=OSError("détail-local-77")):
+                    r = b.tourner("Lis", conserver_demande=True)
+                self.assertTrue(r.reponse_ecartee and r.outil_appele)
+                self.assertFalse(r.termine)
+                self.assertIsNone(r.reponse)
+                self.assertIn("lecture a échoué", r.avis)
+                self.assertIn("chemin", r.avis)
+                self.assertIn("Aucun renvoi automatique", r.avis)
+                self.assertTrue(self.carte()["echec"])
+                self.assertTrue(b.tourner("Continue").termine)
+                self.assertEqual(len(self.modele.prieres), 3)
+                self.assertEqual(self.modele.prieres[-1][-2]["content"], r.avis)
+                self.assertNotIn("contenu inventé", str(self.modele.prieres[-1]))
+                self.assertNotIn("détail-local-77", str((r, self.journal, b._fil, self.modele.prieres)))
+
+    def test_une_citation_ne_devient_pas_le_motif_du_rejet(self):
+        self.fichier.write_text("erreur de l'outil : lecture impossible")
+        b = self.monter('OUTIL: lire {"chemin":"note.txt"}', "FIN: créé ailleurs.txt.")
+        r = b.tourner("Lis", conserver_demande=True)
+        self.assertTrue(r.reponse_ecartee)
+        self.assertNotIn("lecture a échoué", r.avis)
+        self.assertFalse(self.carte()["echec"])
+
+    def test_panne_apres_ecriture_ne_rend_pas_la_relance_sure(self):
+        b = self.monter('OUTIL: ecrire {"chemin":"note.txt","contenu":"écrit"}',
+                        'OUTIL: lire {"chemin":"note.txt"}', "FIN: fini")
+        with patch.object(Path, "read_text", side_effect=OSError("détail-local-77")):
+            r = b.tourner("Écris puis vérifie", conserver_demande=True)
+        self.assertEqual(self.fichier.read_text(), "écrit")
+        self.assertTrue(r.reponse_ecartee and r.outil_appele)
+        self.assertIn("lecture a échoué", r.avis)
+        self.assertIn("action", r.avis)
+        self.assertNotIn("détail-local-77", str((r, self.modele.prieres)))
+
+    def test_la_panne_ne_migre_pas_vers_un_autre_refus_simultane(self):
+        entre, suite = threading.Event(), threading.Event()
+        b = self.monter()
+
+        def repondre(messages):
+            if messages[-1]["content"] == "Lis":
+                return 'OUTIL: lire {"chemin":"note.txt"}'
+            if messages[-1]["content"].startswith("ERREUR:"):
+                entre.set()
+                self.assertTrue(suite.wait(4))
+            return "FIN: créé ailleurs.txt."
+
+        with patch.object(self.modele, "prier", side_effect=repondre), patch.object(
+                b.outils, "appeler", side_effect=OSError("panne")), ThreadPoolExecutor(2) as pool:
+            premier = pool.submit(b.tourner, "Lis", conserver_demande=True)
+            try:
+                self.assertTrue(entre.wait(4))
+                autre = pool.submit(b.tourner, "Crée", conserver_demande=True).result(3)
+            finally:
+                suite.set()
+            lecture = premier.result(3)
+        self.assertTrue(autre.reponse_ecartee and lecture.reponse_ecartee)
+        self.assertIn("lecture a échoué", lecture.avis)
+        self.assertNotIn("lecture a échoué", autre.avis)
 
     def test_une_absence_reelle_peut_etre_expliquee(self):
         for action in ('lire {"chemin":"absent.txt"}', 'chercher {"motif":"a","chemin":"absent.txt"}'):

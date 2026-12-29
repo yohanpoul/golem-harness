@@ -46,6 +46,8 @@ Ce suivi porte sur le dernier texte écrit par cet outil pour chaque chemin rés
 
 Dans le chat avec interface, la coche ou la croix indique le résultat de l’appel. L’éditeur reçoit aussi cet état. Quand Golem transmet le résultat au modèle, il signale un échec avant le texte de l’outil. Un document peut citer une erreur même si sa lecture a réussi. Une commande peut afficher « fini » et signaler un échec.
 
+Si une panne empêche la lecture d’un fichier, Golem signale l’échec au modèle sans transmettre le détail technique de cette panne. Si la réponse est écartée, vérifie le chemin et l’accès au fichier. Les autres actions ont pu aboutir, notamment une écriture juste avant la lecture.
+
 Pour une écriture ordinaire, Golem contrôle le retour de l’outil, la présence du fichier à l’endroit prévu et sa taille. Deux textes différents peuvent avoir la même taille. Le modèle peut aussi annoncer une écriture sans avoir appelé l’outil. Vérifie le fichier si le contenu compte. Pour recopier un texte à l’identique depuis l’éditeur, utilise `/copie-exacte`, qui relit les octets écrits.
 
 ### Arrêter un tour dans le chat avec interface
