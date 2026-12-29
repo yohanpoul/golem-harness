@@ -55,7 +55,7 @@ PROTOCOL_VERSION = 1
 # La nature d'un appel d'outil, du nom du vase à celle que le client affiche.
 NATURES_OUTILS = {
     "lire": "read",
-    "chercher": "read",
+    "chercher": "search",
     "ecrire": "edit",
     "executer": "execute",
     "deleguer": "other",
@@ -660,14 +660,20 @@ class ServeurACP:
             nom = carte.get("nom") or carte["vase"]
             # Un enfant peut appeler un autre outil avant de rendre son résultat.
             appel = session.tour.appels.pop(nom, session.tour.appel)
-            self._etat_outil(session, {
+            mise: dict = {
                 "sessionUpdate": "tool_call",
                 "toolCallId": appel,
                 "kind": NATURES_OUTILS.get(nom, "other"),
                 "status": "failed" if carte.get("echec") else "completed",
                 "title": carte["vase"],
                 "rawOutput": carte["resultat"][:2000],
-            })
+            }
+            if nom == "chercher":
+                # Certains clients n'affichent que le contenu textuel de la carte.
+                extrait = "".join(c if c.isprintable() else "�" for c in mise["rawOutput"])
+                mise["content"] = [{"type": "content", "content": {
+                    "type": "text", "text": f"Extrait · {extrait}\n"}}]
+            self._etat_outil(session, mise)
         return ecouter
 
     # ── L'accord du client avant un geste ────────
@@ -684,7 +690,7 @@ class ServeurACP:
                 session.tour.appel = appel
                 if getattr(session.tour, "copie", None) is None:
                     session.tour.appels[nom] = appel
-                if NATURES_OUTILS.get(nom) == "read":
+                if nom in ("lire", "chercher"):
                     return "allow"
                 if self._ferme:
                     raise Annulation()

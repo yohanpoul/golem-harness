@@ -454,6 +454,56 @@ class TestACP(unittest.TestCase):
         self.assertEqual([sortie, sortie], [lecture["rawOutput"], absence["rawOutput"]])
         self.assertEqual(["completed", "failed"], [lecture["status"], absence["status"]])
 
+    def teste_la_recherche_montre_son_extrait_sans_changer_les_accords(self):
+        session, boucle = self._conversation([
+            'OUTIL: chercher {"motif":"ORME","chemin":"notes"}', "FIN: Recherche terminée.",
+            'OUTIL: lire {"chemin":"notes/a.txt"}', "FIN: Lu.",
+            'OUTIL: ecrire {"chemin":"sortie.txt","contenu":"test"}', "FIN: Refus du client.",
+        ])
+        notes = self.dossier / "notes"
+        notes.mkdir()
+        (notes / "a.txt").write_text("a" * 160 + "ORME [AUBE]")
+        self.prompt(session, "Cherche ORME dans les notes.")
+        self.assertIn("ORME [AUBE]", dit(boucle.modele.prieres[-1]))
+        self.assertNotIn("Extrait · ", dit(boucle.modele.prieres[-1]))
+        self.assertNotIn("AUBE", "".join(self.fragments()))
+        self.prompt(session, "Lis la note.")
+        self.assertFalse(any("session/request_permission" in e for e in self.envois))
+        with self._en_attente(session, "Écris.") as (demande, premier):
+            self._choisir(demande, "reject-once")
+            premier.result(3)
+        self.assertFalse((self.dossier / "sortie.txt").exists())
+        cartes = [json.loads(e).get("params", {}).get("update", {}) for e in self.envois]
+        recherche, lecture = [c for c in cartes if c.get("sessionUpdate") == "tool_call"
+                              and c["status"] == "completed"]
+        self.assertEqual("read", lecture["kind"])
+        self.assertNotIn("content", lecture)
+        self.assertIn("ORME [AUBE]", recherche["rawOutput"])
+        self.assertNotIn(str(self.dossier), recherche["rawOutput"])
+        self.assertEqual("search", recherche["kind"])
+        self.assertEqual([{"type": "content", "content": {
+            "type": "text", "text": "Extrait · " + recherche["rawOutput"] + "\n"}}],
+            recherche["content"])
+
+    def teste_le_texte_de_la_recherche_distingue_citation_et_panne(self):
+        recherche = 'OUTIL: chercher {"motif":"introuvable","chemin":"notes"}'
+        session, _ = self._conversation([recherche, "FIN: Lu.", recherche, "FIN: Incomplet."])
+        notes = self.dossier / "notes"
+        notes.mkdir()
+        (notes / "a.txt").write_text("introuvable : \u202eexemple\x00")
+        self.prompt(session)
+        with patch.object(Path, "read_text", side_effect=OSError("lecture impossible")):
+            self.prompt(session)
+        cartes = [json.loads(e).get("params", {}).get("update", {}) for e in self.envois]
+        citation, panne = [c for c in cartes if c.get("sessionUpdate") == "tool_call"]
+        self.assertEqual(["completed", "failed"], [citation["status"], panne["status"]])
+        self.assertIn("\u202eexemple\x00", citation["rawOutput"])
+        extrait = citation["content"][0]["content"]["text"]
+        self.assertIn("introuvable : �exemple�", extrait)
+        self.assertNotIn("\u202e", extrait)
+        self.assertNotIn("\x00", extrait)
+        self.assertIn(panne["rawOutput"], panne["content"][0]["content"]["text"])
+
     def teste_les_decisions_initiales_survivent_a_plusieurs_tours_de_fil(self):
         for choix in ("moi", "toi"):
             for avant in (12, 13, 14, 63):
