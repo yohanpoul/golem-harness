@@ -82,7 +82,7 @@ Avec `--serve`, Golem demande au client de confirmer une écriture, une commande
 
 Après une écriture réussie dans le dossier de la session, Golem joint au résultat de l’outil le chemin complet du fichier, même si tu avais déjà donné ton accord pour toute la session. Selon ton éditeur, tu peux le retrouver dans les détails de l’appel. Ce chemin indique où l’outil est intervenu. Le contenu a pu changer depuis.
 
-Pour vérifier la dernière demande terminée, envoie `/actions` seule dans l’éditeur. Golem affiche les résultats des outils et les chemins relatifs des écritures confirmées. Les demandes en cours sont exclues. Une annulation peut arriver après une écriture. Si un résultat manque, vérifie le fichier avant de recommencer.
+Pour vérifier la dernière demande terminée, envoie `/actions` seule dans l’éditeur. Golem affiche les résultats des outils et les chemins relatifs des écritures signalées. « Contenu vérifié » indique que la copie exacte a été relue et correspondait au texte reçu à ce moment-là. Pour une écriture ordinaire, le bilan indique « Contenu non relu ». Les demandes en cours sont exclues. Une annulation peut arriver après une écriture. Si un résultat manque, vérifie le fichier avant de recommencer.
 
 Golem garde ce bilan en mémoire pour cette conversation, jusqu’à la fin de la demande suivante ou à la déconnexion. Il signale les listes incomplètes et conserve les 20 derniers résultats au maximum. Consulter le bilan ne relance rien, ne lit aucun fichier et n’ajoute rien au dialogue du modèle. L’éditeur peut conserver ce qu’il affiche. Si ton éditeur intercepte les commandes ou ajoute des pièces jointes, consulte les détails des outils dans l’éditeur.
 

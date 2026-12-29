@@ -271,7 +271,8 @@ class TestACP(unittest.TestCase):
         with patch.object(Path, "open", side_effect=AssertionError("accès au disque")):
             recu = self._actions(session)
             self.assertEqual(recu, self._actions(session))
-        self.assertIn("Écriture confirmée", recu)
+        self.assertIn("Contenu vérifié", recu)
+        self.assertNotIn("non relu", recu)
         self.assertIn("notes/été 25.txt", recu)
         for interdit in ("confidentiel", "modifié depuis", str(self.dossier)):
             self.assertNotIn(interdit, recu)
@@ -299,6 +300,33 @@ class TestACP(unittest.TestCase):
             conversation.tour.suivi.noter("Retour tardif")
             self.serveur._fermer()
         self.assertIsNone(conversation.dernier_bilan)
+
+    def teste_actions_distingue_taille_identique_et_contenu_verifie(self):
+        cible = self.dossier / "geste.txt"
+        session = self._ouvrir_ecriture()
+        self.serveur.sessions[session].auto.add("ecrire")
+        cible.write_text("XXXXXXX")
+        ecrire = Path.write_text
+
+        def simuler(fichier, texte, *args, **kwargs):
+            if fichier == cible:
+                return len(texte)
+            return ecrire(fichier, texte, *args, **kwargs)
+
+        with patch.object(Path, "write_text", simuler):
+            self.prompt(session, "Écris bonjour.")
+            bilan = self._actions(session)
+            self.assertIn("Écriture signalée", bilan)
+            self.assertIn("Contenu non relu", bilan)
+            self.assertNotIn("Contenu vérifié", bilan)
+            self.assertEqual("XXXXXXX", cible.read_text())
+            commande = "/copie-exacte geste.txt\nbonjour"
+            self.assertEqual("refusal", self.prompt(session, commande)["stopReason"])
+            bilan = self._actions(session)
+            self.assertIn("non confirmée", bilan)
+            self.assertNotIn("Contenu vérifié", bilan)
+            self.assertNotIn("geste.txt", bilan)
+        self.assertEqual("XXXXXXX", cible.read_text())
 
     def teste_actions_refuse_les_ajouts_sans_les_envoyer_au_modele(self):
         session, boucle = self._conversation(["FIN: reçu"])
@@ -403,7 +431,8 @@ class TestACP(unittest.TestCase):
         self.serveur.sessions[session].auto.add("ecrire")
         self.prompt(session)
         bilan = self._actions(session)
-        self.assertIn("Écriture confirmée", bilan)
+        self.assertIn("Écriture signalée", bilan)
+        self.assertIn("Contenu non relu", bilan)
         self.assertEqual(1, bilan.count("\n- "))
         self.assertNotIn("\u202e", bilan)
         self.assertNotIn("exemple`", bilan)
@@ -1069,7 +1098,7 @@ class TestACP(unittest.TestCase):
                         self.assertIn("non confirmée", recu)
                         self.assertNotIn("geste.txt", recu)
                     else:
-                        self.assertIn("Écriture confirmée", recu)
+                        self.assertIn("Contenu vérifié" if copie else "Contenu non relu", recu)
                         self.assertIn("geste.txt", recu)
                     self.assertEqual("bonjour", (self.dossier / "geste.txt").read_text())
                     self.assertEqual("refusal", self.prompt(session, texte)["stopReason"])
@@ -1770,7 +1799,8 @@ class TestACP(unittest.TestCase):
             self.assertEqual(carte["locations"], [{"path": str(cible.resolve())}])
             self.assertEqual(cible.read_text(), "texte-test-709")
         bilan = self._actions(session)
-        self.assertEqual(2, bilan.count("Écriture confirmée"))
+        self.assertEqual(2, bilan.count("Écriture signalée"))
+        self.assertEqual(2, bilan.count("Contenu non relu"))
         self.assertLess(bilan.index(noms[0]), bilan.index(noms[1]))
         self.assertNotIn("geste.txt", bilan)
         self.assertNotIn("texte-test-709", bilan)

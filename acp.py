@@ -130,7 +130,10 @@ class _Suivi:
         else:
             # Un nom peut contenir des retours à la ligne ou du balisage.
             cible = repr(str(chemin)).replace("`", r"\u0060")
-            self.noter(f"Écriture confirmée par l’outil dans `{cible}`.")
+            if self.empreinte.startswith("copie:"):
+                self.noter(f"Contenu vérifié dans `{cible}` après la copie.")
+            else:
+                self.noter(f"Écriture signalée dans `{cible}`. Contenu non relu.")
 
     def bilan(self, annule: bool) -> str:
         lignes = ["Dernière demande terminée dans cette conversation (hors demandes en cours)."]
