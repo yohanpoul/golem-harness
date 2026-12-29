@@ -74,6 +74,20 @@ class TestSalon(unittest.IsolatedAsyncioTestCase):
         self.assertIn(entree["type"], ("erreur", "note"))
         self.assertRegex(entree["texte"].lower(), motif)
 
+    async def test_statistiques_du_salon_et_de_la_derniere_demande(self):
+        async with self.discussion("FIN: OK", "FIN: Autre"):
+            self.saisir("Test", "/usage")
+            bilan = self.app._historique_salon[-1]["texte"]
+            self.assertIn("4 caractères de demande", bilan)
+            self.assertIn("aucun bilan de jetons", bilan)
+            self.assertNotIn("envoyés", bilan)
+            self.saisir("/new", "/usage")
+            self.assertNotIn("Appel 1", self.app._historique_salon[-1]["texte"])
+            self.saisir("Deuxième", "/usage")
+            self.assertIn("8 caractères de demande", self.app._historique_salon[-1]["texte"])
+            self.saisir("/resume " + self.sid, "/usage")
+            self.assertEqual(self.app._historique_salon[-1]["texte"], bilan)
+
     async def test_annulation(self):
         # Chaque geste final part d'un salon neuf. Une copie exacte ne prouve
         # ni la provenance de la réponse ni la justesse du prochain contexte.

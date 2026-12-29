@@ -133,6 +133,10 @@ Un refus ne relance pas ta demande. Si un outil est déjà intervenu, vérifie l
 
 ### Quelle place reste-t-il pour la réponse ?
 
+Dans le chat avec interface, `/usage` affiche les statistiques du salon actif. Les caractères de la demande comptent aussi quand le départ est refusé. Un tour clos peut avoir demandé plusieurs appels, par exemple pour lire un fichier puis interpréter son contenu. La commande détaille chaque tentative du dernier tour clos. Ouvrir un nouveau salon ou créer une branche remet ses compteurs à zéro. Reprendre un salon restaure son bilan enregistré. Si un ancien fichier ne contient aucun bilan fiable, le décompte reprend à la réouverture.
+
+Le rapport en mode texte indique aussi les appels. Pour chaque API, Golem sépare l’estimation locale éventuelle et le plafond demandé des jetons déclarés après l’appel. Le cache fait partie de l’entrée. Pour l’abonnement Google, la sortie compte les réponses proposées et le total peut aussi inclure la réflexion et les outils. Les relevés successifs du même appel ne s’ajoutent pas. Une absence de bilan ou un bilan partiel laisse une incertitude sur la consommation. Golem ne demande aucune option supplémentaire au service. Ces chiffres ne donnent ni le prix facturé ni la place du prochain appel.
+
 Dans le chat, `/context` indique la taille des textes locaux. La jauge se rapporte à `--seuil-debordement`, fixé par défaut à 20 000 caractères. Une correction rappelée ou le résultat d’un outil peut encore modifier l’envoi. Sur une API, `--max-tokens` demande un plafond pour la réponse. La capacité effective du modèle reste inconnue.
 
 Si tu connais la limite de ton modèle et disposes de son fichier de découpage `tokenizer.json`, tu peux ajouter un contrôle local. Seule cette option demande le module Python `tokenizers`, installable avec `python3 -m pip install tokenizers`. Golem ouvre le fichier indiqué sur ta machine. Utilise un fichier de confiance adapté au modèle choisi.

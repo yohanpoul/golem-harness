@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Callable, ContextManager, Iterable, Optional, Protocol, Union
 
 from capacite import Fenetre, RefusContexte, texte_http
+from usage import Appel
 from noyau import (
     Ame,
     Golem,
@@ -134,6 +135,15 @@ class ArretTour:
 
 
 _arret_courant: ContextVar[Optional[ArretTour]] = ContextVar("arret_courant", default=None)
+_appels: ContextVar[Optional[list[Appel]]] = ContextVar("appels", default=None)
+
+
+def _engager(appel: Appel) -> None:
+    """Dernière étape locale avant la remise, après tous les refus possibles."""
+    _verifier_arret(envoi=True)
+    demandes = _appels.get()
+    if demandes is not None:
+        demandes.append(appel)
 
 
 def _verifier_arret(*, envoi: bool = False, outil: bool = False) -> None:
@@ -291,9 +301,11 @@ class ModeleAPI:
         if not self.model:
             raise ModeleError("aucun modèle nommé : --modele-nom ou GOLEM_MODELE")
         try:
-            texte = self._demander(messages, sur_delta)
+            appel = Appel(self.protocole)
+            texte = self._demander(messages, sur_delta, appel)
             if not isinstance(texte, str) or not texte.strip():
                 raise ModeleError("Le fournisseur n’a pas rendu de texte.")
+            appel.confirmer()
             return texte
         except _FinNonConfirmee:
             raise
@@ -301,21 +313,21 @@ class ModeleAPI:
             # Un défaut de lecture peut suivre une requête déjà traitée.
             raise EnvoiIncertain(str(exc)) from exc
 
-    def _verifier_envoi(self, corps: dict) -> None:
+    def _verifier_envoi(self, corps: dict, appel: Appel) -> None:
+        if "request" in corps:
+            appel.reserve = corps["request"].get("generationConfig", {}).get("maxOutputTokens")
+        else:
+            appel.reserve = corps.get("max_tokens")
         if self.fenetre is not None:
-            if "request" in corps:
-                reserve = corps["request"].get("generationConfig", {}).get("maxOutputTokens")
-            else:
-                reserve = corps.get("max_tokens")
-            self.fenetre.verifier(corps, reserve)
-        _verifier_arret(envoi=True)
+            appel.estimation = self.fenetre.verifier(corps, appel.reserve)
+        _engager(appel)
 
     def _demander(self, messages: list[dict],
-                  sur_delta: Optional[Callable[[str], None]]) -> str:
+                  sur_delta: Optional[Callable[[str], None]], appel: Appel) -> str:
         if self.protocole == "code-assist":
-            return self._prier_abonnement(messages, sur_delta=sur_delta)
+            return self._prier_abonnement(messages, appel, sur_delta=sur_delta)
         if self.protocole == "anthropic":
-            return self._prier_anthropic(messages, sur_delta=sur_delta)
+            return self._prier_anthropic(messages, appel, sur_delta=sur_delta)
         corps: dict = {"model": self.model, "messages": messages}
         if self.max_tokens is not None:
             corps["max_tokens"] = self.max_tokens
@@ -323,9 +335,11 @@ class ModeleAPI:
             corps["reasoning_effort"] = self.effort
         url = self.base_url.rstrip("/") + "/chat/completions"
         if sur_delta is not None and self._transport_stream is not None:
-            return self._prier_stream_openai(url, corps, sur_delta)
-        self._verifier_envoi(corps)
+            return self._prier_stream_openai(url, corps, sur_delta, appel)
+        self._verifier_envoi(corps, appel)
         reponse = self._transport(url, self._en_tetes(), corps)
+        if isinstance(reponse, dict):
+            appel.relever(reponse.get("usage"))
         try:
             if reponse["choices"][0].get("finish_reason") not in (None, "stop"):
                 raise ModeleError("Réponse interrompue par le fournisseur.")
@@ -336,6 +350,7 @@ class ModeleAPI:
     def _prier_anthropic(
         self,
         messages: list[dict],
+        appel: Appel,
         sur_delta: Optional[Callable[[str], None]] = None,
     ) -> str:
         """Protocole Anthropic Messages (`/v1/messages`) avec streaming SSE."""
@@ -362,7 +377,7 @@ class ModeleAPI:
             corps_flux = dict(corps, stream=True)
             morceaux: list[str] = []
             termine = False
-            self._verifier_envoi(corps_flux)
+            self._verifier_envoi(corps_flux, appel)
             for ligne in self._transport_stream(url, self._en_tetes(), corps_flux):
                 _verifier_arret()
                 s = ligne.strip()
@@ -374,6 +389,10 @@ class ModeleAPI:
                 paquet = json.loads(charge)
                 if not isinstance(paquet, dict) or not paquet.get("type") or paquet.get("type") == "error":
                     raise ModeleError("Le fournisseur a interrompu le flux.")
+                if paquet.get("type") == "message_start" and isinstance(paquet.get("message"), dict):
+                    appel.relever(paquet["message"].get("usage"), amorce=True)
+                if paquet.get("type") == "message_delta":
+                    appel.relever(paquet.get("usage"))
                 if paquet.get("type") == "message_stop":
                     termine = True
                     break
@@ -394,8 +413,10 @@ class ModeleAPI:
             if not texte:
                 raise ModeleError("Anthropic n'a rendu aucun texte en streaming")
             return texte
-        self._verifier_envoi(corps)
+        self._verifier_envoi(corps, appel)
         reponse = self._transport(url, self._en_tetes(), corps)
+        if isinstance(reponse, dict):
+            appel.relever(reponse.get("usage"))
         try:
             if reponse.get("stop_reason") not in (None, "end_turn", "stop_sequence"):
                 raise ModeleError("Réponse interrompue par le fournisseur.")
@@ -414,6 +435,7 @@ class ModeleAPI:
         url: str,
         corps: dict,
         sur_delta: Callable[[str], None],
+        appel: Appel,
     ) -> str:
         """Lit un flux SSE OpenAI-compatible mot par mot, avec repli JSON."""
         assert self._transport_stream is not None
@@ -422,7 +444,7 @@ class ModeleAPI:
         brut_non_sse: list[str] = []
         vu_sse = False
         termine = False
-        self._verifier_envoi(corps_flux)
+        self._verifier_envoi(corps_flux, appel)
         for ligne in self._transport_stream(url, self._en_tetes(), corps_flux):
             _verifier_arret()
             s = ligne.strip()
@@ -437,6 +459,7 @@ class ModeleAPI:
                 paquet = json.loads(charge)
                 if not isinstance(paquet, dict) or paquet.get("error"):
                     raise ModeleError("Le fournisseur a interrompu le flux.")
+                appel.relever(paquet.get("usage"))
                 choix = paquet.get("choices")
                 if choix == [] and isinstance(paquet.get("usage"), dict):
                     continue
@@ -467,6 +490,8 @@ class ModeleAPI:
         if brut_non_sse and not vu_sse:
             try:
                 reponse = json.loads("".join(brut_non_sse))
+                if isinstance(reponse, dict):
+                    appel.relever(reponse.get("usage"))
                 if reponse["choices"][0].get("finish_reason") not in (None, "stop"):
                     raise ModeleError("Réponse interrompue par le fournisseur.")
                 texte = reponse["choices"][0]["message"]["content"]
@@ -483,6 +508,7 @@ class ModeleAPI:
     def _prier_abonnement(
         self,
         messages: list[dict],
+        appel: Appel,
         sur_delta: Optional[Callable[[str], None]] = None,
     ) -> str:
         """L'abonnement Google : `/v1internal:generateContent` (ou `:streamGenerateContent`).
@@ -506,12 +532,14 @@ class ModeleAPI:
         if self.max_tokens is not None:
             requete["generationConfig"] = {"maxOutputTokens": self.max_tokens}
         enveloppe = {"model": self.model, "request": requete}
-        self._verifier_envoi(enveloppe)
+        self._verifier_envoi(enveloppe, appel)
         if sur_delta is not None and self._transport_stream is not None:
             url = self.base_url.rstrip("/") + ":streamGenerateContent?alt=sse"
-            return self._prier_stream_abonnement(url, enveloppe, sur_delta)
+            return self._prier_stream_abonnement(url, enveloppe, sur_delta, appel)
         url = self.base_url.rstrip("/") + ":generateContent"
         reponse = self._transport(url, self._en_tetes(), enveloppe)
+        if isinstance(reponse, dict) and isinstance(reponse.get("response"), dict):
+            appel.relever(reponse["response"].get("usageMetadata"))
         return _lire_reponse_abonnement(reponse)
 
     def _prier_stream_abonnement(
@@ -519,6 +547,7 @@ class ModeleAPI:
         url: str,
         enveloppe: dict,
         sur_delta: Callable[[str], None],
+        appel: Appel,
     ) -> str:
         """Seul un arrêt confirmé du même texte permet de le rendre à la boucle."""
         assert self._transport_stream is not None
@@ -536,6 +565,8 @@ class ModeleAPI:
                 if not charge:
                     continue
                 paquet = json.loads(charge)
+                if isinstance(paquet, dict) and isinstance(paquet.get("response"), dict):
+                    appel.relever(paquet["response"].get("usageMetadata"))
                 deltas, arret = _fragment_abonnement(paquet)
                 if termine and deltas:
                     raise ValueError
@@ -885,12 +916,14 @@ class ModeleCLI:
         if self._effort_compatible_agy():
             commande.extend(["--effort", self._effort_compatible_agy()])
         contenu = _prompt_depuis_messages(messages)
+        appel = Appel("programme")
         if self.fenetre is not None:
-            self.fenetre.verifier(contenu, self.max_tokens)
+            appel.reserve = self.max_tokens
+            appel.estimation = self.fenetre.verifier(contenu, self.max_tokens)
         commande.extend(["--print", contenu])
         try:
             with tempfile.TemporaryDirectory(prefix="golem-synthese-") as dossier:
-                _verifier_arret(envoi=True)
+                _engager(appel)
                 proc = subprocess.run(commande, cwd=dossier, text=True, capture_output=True,
                                       stdin=subprocess.DEVNULL, timeout=self.timeout)
         except subprocess.TimeoutExpired as exc:
@@ -922,12 +955,14 @@ class ModeleCLI:
             proc = self._assurer_processus()
             contenu = self._message_pour_session(messages)
             fenetre = self.fenetre
+            appel = Appel("programme")
             if fenetre is not None:
                 # Un client déjà ouvert reçoit seulement le dernier message.
                 if len(self._echanges) != 2 * self._tours_session:
                     raise RefusContexte(
                         "Historique du client incomplet. Rouvre le salon avant l’envoi.")
-                fenetre.verifier("\n\n".join([*self._echanges, contenu]), self.max_tokens)
+                appel.reserve = self.max_tokens
+                appel.estimation = fenetre.verifier("\n\n".join([*self._echanges, contenu]), self.max_tokens)
             paquet = json.dumps({
                 "event": "user",
                 "message": {"role": "user", "content": contenu},
@@ -938,7 +973,7 @@ class ModeleCLI:
             # Dès le premier essai d'écriture, la réception n'est plus exclue.
             # Ne jamais rouvrir le processus pour répéter ce même geste.
             try:
-                _verifier_arret(envoi=True)
+                _engager(appel)
                 if (os.name == "posix" and isinstance(proc.stdin, io.TextIOWrapper)
                         and isinstance(proc.stdout, io.TextIOWrapper)):
                     diagnostic = proc.stderr.fileno() if proc.stderr is not None else None
@@ -1007,14 +1042,16 @@ class ModeleCLI:
             return self._prier_persistant(messages, sur_delta=sur_delta)
         runner = self._runner or _executer
         contenu = _prompt_depuis_messages(messages)
+        appel = Appel("programme")
         if self.fenetre is not None:
-            self.fenetre.verifier(contenu, self.max_tokens)
-        appel = [*self.commande, "--model", self.model, "--print", contenu]
+            appel.reserve = self.max_tokens
+            appel.estimation = self.fenetre.verifier(contenu, self.max_tokens)
+        commande = [*self.commande, "--model", self.model, "--print", contenu]
         if self.effort:
-            appel += ["--effort", self.effort]
+            commande += ["--effort", self.effort]
         try:
-            _verifier_arret(envoi=True)
-            code, sortie, erreur = runner(appel, self.timeout)
+            _engager(appel)
+            code, sortie, erreur = runner(commande, self.timeout)
         except subprocess.TimeoutExpired:
             raise EnvoiIncertain(f"{self.commande[0]} n'a pas rendu de réponse en {self.timeout} s")
         except OSError as exc:
@@ -1237,6 +1274,7 @@ class RapportBoucle:
     reponse_ecartee: bool = False
     interrompu: bool = False
     demande_manquante: bool = False
+    appels: tuple[Appel, ...] = ()
 
 
 @dataclass
@@ -1484,6 +1522,7 @@ class _Execution:
     tache: str
     observations: list[str] = field(default_factory=list)
     ecritures: _Ecritures = field(default_factory=_Ecritures)
+    appels: list[Appel] = field(default_factory=list)
     conserver_demande: bool = False
     rang: Optional[int] = None
     historique_incomplet: bool = False
@@ -1717,7 +1756,9 @@ class BoucleAgent:
     def _prier_modele(self, messages: list[dict], *, isole: bool = False) -> str:
         """Appelle `modele.prier`, ou `prier_isole` pour un tour éphémère sur session persistante."""
         # Les connecteurs intégrés font leur dernier contrôle au transport.
-        _verifier_arret(envoi=not isinstance(self.modele, (ModeleAPI, ModeleCLI)))
+        _verifier_arret()
+        if not isinstance(self.modele, (ModeleAPI, ModeleCLI)):
+            _engager(Appel("autre"))
         if isole and getattr(self.modele, "_persistant", False):
             prier_isole = getattr(self.modele, "prier_isole", None)
             if not callable(prier_isole):
@@ -1852,6 +1893,7 @@ class BoucleAgent:
         if execution.conserver_demande and not self.retrait_actif:
             execution.rang = rang_demande
         jeton = self._execution.set(execution)
+        journal_appels = _appels.set(execution.appels)
         # Un enfant synchrone garde le signal de son parent, sans clore son tour.
         suivi = _arret_courant.set(arret) if arret is not None else None
         try:
@@ -1890,6 +1932,9 @@ class BoucleAgent:
         finally:
             if suivi is not None:
                 _arret_courant.reset(suivi)
+            _appels.reset(journal_appels)
+            if _parent is not None:
+                _parent._execution.get().appels.extend(execution.appels)
             self._execution.reset(jeton)
 
     def _tourner(self, execution: _Execution, ephemere: bool,
@@ -2285,6 +2330,7 @@ class BoucleAgent:
             outil_appele=bool(execution.observations),
             historique_incomplet=execution.historique_incomplet,
             demande_manquante=bool(execution.avant_refus),
+            appels=tuple(execution.appels),
             orchestration={
                 "mochin_zeir_anpin": orch["mochin_zeir_anpin"],
                 "zivvug": orch["zivvug"].etat,

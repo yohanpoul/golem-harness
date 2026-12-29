@@ -29,7 +29,7 @@ class Fenetre:
         if type(self.limite) is not int or self.limite <= 0 or not callable(self.compter):
             raise ValueError("Indique une limite positive et un compteur local.")
 
-    def verifier(self, contenu: Union[dict, str], reserve: Optional[int]) -> None:
+    def verifier(self, contenu: Union[dict, str], reserve: Optional[int]) -> int:
         if type(reserve) is not int or reserve <= 0:
             raise RefusContexte(
                 "Envoi suspendu. Fixe une réserve de réponse positive avec --max-tokens.")
@@ -46,6 +46,7 @@ class Fenetre:
                 f"Envoi suspendu. L’entrée ({entree}) et la place réservée à la réponse "
                 f"({reserve}) dépassent la limite locale de {self.limite} unités. "
                 "Découpe la demande ou réduis le contexte.")
+        return entree
 
 
 def texte_http(corps: dict) -> str:

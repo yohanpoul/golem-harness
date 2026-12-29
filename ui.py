@@ -52,6 +52,7 @@ except ImportError:  # pas de Textual : le REPL sobre prend le relais
     TEXTUAL = False
 
 from runtime import AVIS_DOUBLON, ArretTour, BoucleAgent, ModeleAPI, ModeleCLI, ModeleError, empreinte_demande
+from usage import Activite
 import commandes as _cmd
 import config as _config
 import providers as _providers
@@ -1401,11 +1402,8 @@ class GolemConversation(App):
         self._operation_en_cours: Optional[str] = None
         self._arret: Optional[ArretTour] = None
         self._worker_tour = None
-        self._stats_tours = 0
-        self._stats_duree = 0.0
-        self._stats_outils = 0
-        self._stats_chars_in = 0
-        self._stats_chars_out = 0
+        self._activite = Activite()
+        self._taille_demande = 0
         for nom_desact in cfg.get("outils_desactives", []) or []:
             self._basculer_outil(str(nom_desact), activer=False, persister=False)
 
@@ -1655,7 +1653,7 @@ class GolemConversation(App):
                     "texte": "Rien envoyé. La sauvegarde du salon est nécessaire avant l’envoi.",
                 })
                 return
-        self._stats_chars_in += len(texte)
+        self._taille_demande = len(texte)
         prompt_eff = self._preparer_prompt_avec_preferences(texte)
         self._occupe = True
         self._arret = ArretTour()
@@ -1778,7 +1776,8 @@ class GolemConversation(App):
                 "modele": self.modele_nom,
                 "effort": self.effort,
                 "goal": self._goal,
-                "tours": self._stats_tours,
+                "tours": self._activite.tours,
+                "activite": self._activite.sauvegarder(),
                 "positions_fil": list(self._positions_fil),
                 "envois_incertains": sorted(suspensions),
             },
@@ -1837,6 +1836,7 @@ class GolemConversation(App):
                 return
             self._session_id = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             self._session_titre = args.strip()
+            self._activite = Activite()
             self._historique_salon = []
             self.boucle.restaurer_envois([])
             self._actions_tour = []
@@ -1874,6 +1874,7 @@ class GolemConversation(App):
             nouveau_nom = args.strip() or f"branche-{datetime.now():%H%M%S}"
             self._session_id = f"{datetime.now():%Y%m%d-%H%M%S}-{nouveau_nom[:20]}"
             self._session_titre = nouveau_nom
+            self._activite = Activite()
             self._sauvegarder_session_courante()
             self._maj_chrome()
             self._ajouter_entree({
@@ -1915,6 +1916,7 @@ class GolemConversation(App):
             self._session_titre = str(trouvee.get("titre", ""))
             self._historique_salon = list(trouvee.get("historique", []))
             meta = trouvee.get("meta")
+            self._activite = Activite.restaurer(meta.get("activite") if isinstance(meta, dict) else None)
             envois = meta.get("envois_incertains") if isinstance(meta, dict) else None
             self.boucle.restaurer_envois(envois if isinstance(envois, list) else [])
             positions_fil = meta.get("positions_fil") if isinstance(meta, dict) else None
@@ -2198,7 +2200,7 @@ class GolemConversation(App):
                     f"**État de Golem ({VERSION})**\n"
                     f"- **Modèle :** `{self.modele_nom}` (fournisseur : `{fournisseur}` · effort : `{effort_txt}`)\n"
                     f"{url_ligne}"
-                    f"- **Session :** `{self._session_titre or self._session_id}` ({self._stats_tours} tour(s))\n"
+                    f"- **Session :** `{self._session_titre or self._session_id}` ({self._activite.tours} tour(s))\n"
                     f"{goal_ligne}"
                     f"- **Réglages :** style `{self._personality or 'defaut'}` · rapide `{'on' if self._fast else 'off'}` · validation `{self._approvals}` · détail `{self._verbose}`\n"
                     f"- **Dossier :** `{self._dossier}` (branche : `{branche}`)\n"
@@ -2232,16 +2234,7 @@ class GolemConversation(App):
             })
             return
         if nom == "usage":
-            self._ajouter_entree({
-                "type": "info",
-                "texte": (
-                    "**Utilisation de la session**\n"
-                    f"- **Tours IA :** {self._stats_tours}\n"
-                    f"- **Actions d'outils :** {self._stats_outils}\n"
-                    f"- **Volume échangé :** {self._stats_chars_in} car. envoyés · {self._stats_chars_out} car. reçus\n"
-                    f"- **Temps cumulé :** {self._stats_duree:.1f}s"
-                ),
-            })
+            self._ajouter_entree({"type": "info", "texte": self._activite.decrire(self._occupe)})
             return
         if nom == "insights":
             sessions = _config.lister_sessions(dossier_data)
@@ -2253,7 +2246,7 @@ class GolemConversation(App):
                     "**Bilan de tes sessions Golem**\n"
                     f"- **Sessions enregistrées :** {len(sessions)} ({total_msg} messages au total)\n"
                     f"- **Sauvegardes `data/backups/` :** {len(backups)}\n"
-                    f"- **Session active :** {self._stats_tours} tour(s), {self._stats_outils} outil(s)"
+                    f"- **Session active :** {self._activite.tours} tour(s), {self._activite.outils} outil(s)"
                 ),
             })
             return
@@ -2780,11 +2773,14 @@ class GolemConversation(App):
         self._worker_tour = None
         self._tampon_flux = ""
         self._masquer_flux()
-        duree_totale = max(0.1, time.monotonic() - self._debut_tour)
-        self._stats_tours += 1
-        self._stats_duree += duree_totale
+        duree_totale = max(0.0, time.monotonic() - self._debut_tour)
+        self._activite.tours += 1
+        self._activite.duree += duree_totale
+        self._activite.demandes += self._taille_demande
+        self._taille_demande = 0
+        self._activite.appels = getattr(rapport, "appels", None)
         if self._actions_tour:
-            self._stats_outils += len(self._actions_tour)
+            self._activite.outils += len(self._actions_tour)
             if self._verbose != "off":
                 self._ajouter_entree({
                     "type": "outils",
@@ -2891,7 +2887,7 @@ class GolemConversation(App):
         if rapport.termine:
             reponse = (rapport.reponse or "(réponse vide)").strip()
             self._derniere_reponse = reponse
-            self._stats_chars_out += len(reponse)
+            self._activite.reponses += len(reponse)
             entree: dict[str, Any] = {"type": "reponse", "texte": reponse}
             if origine is not None:
                 entree["origine"] = origine

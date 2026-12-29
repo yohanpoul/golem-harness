@@ -43,6 +43,7 @@ import config as _config
 import providers
 import lexique
 from capacite import charger_fenetre
+from usage import decrire_appels
 from noyau import NOMBRE_ETINCELLES, HarnaisKabbalistique, Inscription
 from outils import construire_vases
 from runtime import (
@@ -425,6 +426,8 @@ def _afficher_rapport(rapport, titre: str = "rapport") -> None:
         f"alignement : {lexique.alignement(rapport.colle)} · "
         f"réparations : {rapport.tikkuns}"
     )
+    if getattr(rapport, "appels", ()):
+        print(decrire_appels(rapport.appels))
     if rapport.orchestration:
         orch = rapport.orchestration
         valeur = list(orch.values())[0] if orch else ""
