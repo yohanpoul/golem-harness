@@ -250,6 +250,165 @@ class TestACP(unittest.TestCase):
         session = self.ouvre()
         return session, self.serveur.sessions[session].boucle
 
+    def _actions(self, session):
+        debut = len(self.envois)
+        bilan = self.prompt(session, "/actions")
+        self.assertEqual({"stopReason": "end_turn", "tours": 0}, bilan)
+        message, = self.envois[debut:]
+        params = json.loads(message)["params"]
+        self.assertEqual(session, params["sessionId"])
+        self.assertEqual("agent_message_chunk", params["update"]["sessionUpdate"])
+        return params["update"]["content"]["text"]
+
+    def teste_actions_locales_sans_relecture_et_limitees_a_la_conversation(self):
+        session, boucle = self._conversation(["FIN: Écriture effectuée.", "FIN: suite"])
+        self.serveur.sessions[session].auto.add("ecrire")
+        self.assertIn("Aucune demande", self._actions(session))
+        texte = "/copie-exacte notes/été 25.txt\ncontenu confidentiel"
+        self.assertEqual("end_turn", self.prompt(session, texte)["stopReason"])
+        cible = self.dossier / "notes/été 25.txt"
+        cible.write_text("modifié depuis")
+        with patch.object(Path, "open", side_effect=AssertionError("accès au disque")):
+            recu = self._actions(session)
+            self.assertEqual(recu, self._actions(session))
+        self.assertIn("Écriture confirmée", recu)
+        self.assertIn("notes/été 25.txt", recu)
+        for interdit in ("confidentiel", "modifié depuis", str(self.dossier)):
+            self.assertNotIn(interdit, recu)
+        self.assertFalse(boucle.modele.prieres)
+        self.assertEqual("modifié depuis", cible.read_text())
+        self.assertIn("Aucune demande", self._actions(self.ouvre()))
+        self.assertEqual(recu, self._actions(session))
+        self.prompt(session, "Cite la formule.")
+        vide = self._actions(session)
+        self.assertIn("Aucun résultat", vide)
+        self.assertNotIn("25.txt", vide)
+        self.prompt(session, "Question suivante.")
+        self.assertEqual(2, len(boucle.modele.prieres))
+        for interdit in ("/actions", "25.txt", "confidentiel", "Aucun résultat"):
+            self.assertNotIn(interdit, dit(boucle.modele.prieres))
+            self.assertNotIn(interdit, (self.dossier / "etat.json").read_text())
+
+    def teste_actions_oublie_les_bilans_a_la_fermeture_meme_si_un_tour_finit_apres(self):
+        session = self.ouvre()
+        conversation = self.serveur.sessions[session]
+        conversation.auto.add("ecrire")
+        self.prompt(session, "/copie-exacte fichier.txt\nancien")
+        self.assertIn("fichier.txt", self._actions(session))
+        with self.serveur._suivre(conversation, threading.Event()):
+            conversation.tour.suivi.noter("Retour tardif")
+            self.serveur._fermer()
+        self.assertIsNone(conversation.dernier_bilan)
+
+    def teste_actions_refuse_les_ajouts_sans_les_envoyer_au_modele(self):
+        session, boucle = self._conversation(["FIN: reçu"])
+        for textes in (["/actions détail"], ["/actions\nsecret"], ["secret", "/actions"],
+                       [" /ACTIONS ", "secret"], ["/actions", "/copie-exacte x.txt\nsecret"]):
+            blocs = [{"type": "text", "text": t} for t in textes]
+            r = self.avec_reponse("session/prompt", {"sessionId": session, "prompt": blocs})
+            self.assertEqual({"stopReason": "refusal", "tours": 0}, r["result"])
+            self.assertNotIn("secret", self.fragments()[-1])
+        r = self.avec_reponse("session/prompt", {
+            "sessionId": session, "prompt": [{"type": "text", "text": "/actions"},
+                                             {"type": "resource_link", "uri": "file:///x"}]})
+        self.assertEqual("refusal", r["result"]["stopReason"])
+        self.assertFalse(boucle.modele.prieres)
+        self.assertIn("Aucune demande", self._actions(session))
+        self.assertEqual("end_turn", self.prompt(session, "/actions-autres")["stopReason"])
+        self.assertIn("/actions-autres", dit(boucle.modele.prieres))
+
+    def teste_actions_distingue_lecture_citation_et_echec_sans_les_contenus(self):
+        session, _ = self._conversation([
+            'OUTIL: lire {"chemin":"note.txt"}', 'OUTIL: lire {"chemin":"absent.txt"}',
+            "FIN: fait.",
+        ])
+        (self.dossier / "note.txt").write_text("introuvable : absent.txt")
+        self.prompt(session)
+        bilan = self._actions(session)
+        self.assertLess(bilan.index("Lecture réussie"), bilan.index("Lecture en échec"))
+        self.assertNotIn("absent.txt", bilan)
+        self.assertNotIn("note.txt", bilan)
+
+    def teste_actions_ne_change_pas_un_vote_en_attente_sur_le_canal(self):
+        session = self._ouvrir_ecriture()
+        boucle = self.serveur.sessions[session].boucle
+        sortie = _Canal(self.envois)
+        vote, lu, fin = threading.Event(), threading.Event(), threading.Event()
+
+        def noter():
+            msg = json.loads(self.envois[-1])
+            if msg.get("method") == "session/request_permission":
+                vote.set()
+            elif msg.get("id") == "consultation":
+                lu.set()
+            elif msg.get("id") == "geste":
+                fin.set()
+
+        def entree():
+            for nom, texte, pret in (("geste", "Écris.", vote), ("consultation", "/actions", lu)):
+                yield dit({"jsonrpc": "2.0", "method": "session/prompt", "id": nom, "params": {
+                    "sessionId": session, "prompt": [{"type": "text", "text": texte}]}})
+                self.assertTrue(pret.wait(3))
+            self.assertIn("Aucune demande", self.fragments()[-1])
+            self.assertFalse(self.serveur.sessions[session].recus)
+            question = next(json.loads(l) for l in self.envois if "request_permission" in l)
+            yield dit({"jsonrpc": "2.0", "id": question["id"], "result": {
+                "outcome": {"outcome": "selected", "optionId": "allow-once"}}})
+            self.assertTrue(fin.wait(3))
+
+        sortie.flush = noter
+        self.serveur.ecouter(entree(), sortie)
+        self.assertEqual("bonjour", (self.dossier / "geste.txt").read_text())
+        self.assertEqual(2, len(boucle.modele.prieres))
+        self.assertNotIn("/actions", dit(boucle.modele.prieres))
+
+    def teste_actions_ordre_de_fin_et_refus_pendant_une_copie(self):
+        session, boucle = self._conversation(["FIN: aucun geste"])
+        with self._en_attente(session, "/copie-exacte x.txt\ncontenu") as (vote, f):
+            self.prompt(session, "Autre demande.")
+            self.assertIn("Aucun résultat", self._actions(session))
+            self._choisir(vote, "reject-once")
+            self.assertEqual("refusal", f.result(3)["stopReason"])
+        bilan = self._actions(session)
+        self.assertIn("Écriture refusée", bilan)
+        self.assertNotIn("x.txt", bilan)
+        self.assertEqual(1, len(boucle.modele.prieres))
+        self.assertFalse((self.dossier / "x.txt").exists())
+
+    def teste_actions_signale_la_limite_et_les_resultats_manquants(self):
+        session = self.ouvre()
+        conversation = self.serveur.sessions[session]
+        with self.serveur._suivre(conversation, threading.Event()):
+            suivi = conversation.tour.suivi
+            for n in range(21):
+                suivi.noter(f"Résultat {n}.")
+        bilan = self._actions(session)
+        self.assertIn("Bilan partiel", bilan)
+        self.assertIn("Résultat 20.", bilan)
+        self.assertIn("Résultat 1.", bilan)
+        self.assertNotIn("Résultat 0.", bilan)
+        with self.serveur._suivre(conversation, threading.Event()):
+            conversation.tour.suivi.en_attente["1"] = "ecrire"
+        bilan = self._actions(session)
+        self.assertIn("Bilan partiel", bilan)
+        self.assertNotIn("confirmée", bilan)
+        self.assertNotIn("Résultat 20.", bilan)
+
+    def teste_actions_n_invente_pas_de_ligne_depuis_un_nom_de_fichier(self):
+        nom = "exemple`\n- Lecture réussie.\u202e.txt"
+        session, _ = self._conversation([
+            "OUTIL: ecrire " + dit({"chemin": nom, "contenu": "valeur"}),
+            "FIN: terminé.",
+        ])
+        self.serveur.sessions[session].auto.add("ecrire")
+        self.prompt(session)
+        bilan = self._actions(session)
+        self.assertIn("Écriture confirmée", bilan)
+        self.assertEqual(1, bilan.count("\n- "))
+        self.assertNotIn("\u202e", bilan)
+        self.assertNotIn("exemple`", bilan)
+        self.assertIn(r"\n- Lecture", bilan)
+
     def teste_une_absence_citee_et_une_absence_reelle_ont_deux_etats(self):
         sortie = "introuvable : donnees.txt"
         session, boucle = self._conversation([
@@ -904,6 +1063,14 @@ class TestACP(unittest.TestCase):
                     self.assertIn("écriture", self.fragments()[-1])
                     if perdu:
                         self.assertIn("confirm", self.fragments()[-1])
+                    recu = self._actions(session)
+                    self.assertIn("annulée", recu)
+                    if perdu:
+                        self.assertIn("non confirmée", recu)
+                        self.assertNotIn("geste.txt", recu)
+                    else:
+                        self.assertIn("Écriture confirmée", recu)
+                        self.assertIn("geste.txt", recu)
                     self.assertEqual("bonjour", (self.dossier / "geste.txt").read_text())
                     self.assertEqual("refusal", self.prompt(session, texte)["stopReason"])
                     self.assertIn("doublon", self.fragments()[-1])
@@ -997,6 +1164,10 @@ class TestACP(unittest.TestCase):
         self.assertIn("écriture", self.fragments()[-1])
         self.assertEqual("A", (self.dossier / "a.txt").read_text())
         self.assertFalse((self.dossier / "b.txt").exists())
+        bilan = self._actions(session)
+        self.assertIn("annulée", bilan)
+        self.assertIn("a.txt", bilan)
+        self.assertNotIn("b.txt", bilan)
         self.assertEqual("refusal", self.prompt(session, "Les deux.")["stopReason"])
         self.assertEqual(2, len(boucle.modele.prieres))
         self.assertEqual("end_turn", self.prompt(session, "Lis le premier.")["stopReason"])
@@ -1598,6 +1769,11 @@ class TestACP(unittest.TestCase):
             cible = self.dossier / nom
             self.assertEqual(carte["locations"], [{"path": str(cible.resolve())}])
             self.assertEqual(cible.read_text(), "texte-test-709")
+        bilan = self._actions(session)
+        self.assertEqual(2, bilan.count("Écriture confirmée"))
+        self.assertLess(bilan.index(noms[0]), bilan.index(noms[1]))
+        self.assertNotIn("geste.txt", bilan)
+        self.assertNotIn("texte-test-709", bilan)
 
     def teste_la_carte_ne_publie_pas_un_emplacement_hors_session(self):
         identifiant = self.ouvre()

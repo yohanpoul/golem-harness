@@ -109,6 +109,61 @@ class _Suivi:
     appel: Optional[str] = None
     cible: Optional[Path] = None
     incertain: bool = False
+    en_attente: dict[str, str] = field(default_factory=dict)
+    actions: deque[str] = field(default_factory=lambda: deque(maxlen=20))
+    partiel: bool = False
+
+    def noter(self, ligne: str) -> None:
+        self.partiel |= len(self.actions) == self.actions.maxlen
+        self.actions.append(ligne)
+
+    def resultat(self, appel: str, reussi: bool, chemin: Optional[Path]) -> None:
+        # Seul le nom connu au départ qualifie le résultat. Le titre et la
+        # sortie brute peuvent inclure du contenu de fichier ou une commande.
+        nom = self.en_attente.pop(appel, None)
+        if nom is None:
+            self.partiel = True
+        elif nom != "ecrire":
+            self.noter(_libelle_action(nom) + (" réussie." if reussi else " en échec."))
+        elif not reussi or chemin is None:
+            self.noter("Écriture non confirmée. Vérifie le fichier.")
+        else:
+            # Un nom peut contenir des retours à la ligne ou du balisage.
+            cible = repr(str(chemin)).replace("`", r"\u0060")
+            self.noter(f"Écriture confirmée par l’outil dans `{cible}`.")
+
+    def bilan(self, annule: bool) -> str:
+        lignes = ["Dernière demande terminée dans cette conversation (hors demandes en cours)."]
+        if annule:
+            lignes.append("Demande annulée. Des actions ont pu aboutir.")
+        if self.partiel or self.en_attente or self.appel:
+            lignes.append("Bilan partiel. Certains résultats manquent.")
+        if self.actions:
+            lignes.extend("- " + action for action in self.actions)
+            lignes.append("Vérifie les fichiers pour connaître leur état actuel.")
+        else:
+            lignes.append("Aucun résultat d’outil enregistré pour cette demande.")
+        return "\n".join(lignes)
+
+
+def _libelle_action(nom: str) -> str:
+    from ui import etiquette_outil
+    return etiquette_outil(nom).capitalize() if nom in NATURES_OUTILS else "Action"
+
+
+def _commande_actions(blocs: list) -> Optional[bool]:
+    """None pour le dialogue ordinaire. Une commande mal formée reste locale."""
+    if not isinstance(blocs, list):
+        return None
+    for bloc in blocs:
+        if not isinstance(bloc, dict) or bloc.get("type") != "text":
+            continue
+        texte = bloc.get("text")
+        if isinstance(texte, str) and texte.lstrip().startswith("/"):
+            debut = texte.split(None, 1)
+            if debut[0].lower() == "/actions":
+                return len(blocs) == 1 and len(debut) == 1
+    return None
 
 
 def _empreinte_copie(copie: Copie) -> str:
@@ -131,6 +186,7 @@ class Session:
         # Annuler ne doit jamais attendre le retour du système de fichiers.
         self._etat = etat if etat is not None else threading.Lock()
         self.engages: set[_Suivi] = set()
+        self.dernier_bilan: Optional[str] = None
         self.suspendues: set[str] = set()
         self.actifs: dict[int, _Demande] = {}
         self.recus: deque[tuple[int, str]] = deque()
@@ -338,13 +394,21 @@ class ServeurACP:
                         "Cette conversation est indisponible sur cette connexion. "
                         "Vérifie le résultat des actions précédentes avant de recommencer.",
                         identifiant, {"sessionId": cible})
-                if rang is None:
-                    copie = session.recevoir_copie(parametres)
-                with self._suivre(session, annulation or session.annulation) as signal:
-                    if copie is not None:
-                        resultat = self._copier(session, copie, signal)
-                    else:
-                        resultat = self._prompt(session, parametres, signal, rang)
+                actions = _commande_actions(parametres.get("prompt") or [])
+                if actions is not None:
+                    with self._etat:
+                        bilan = session.dernier_bilan or "Aucune demande terminée dans cette conversation."
+                    self._message(session, bilan if actions else
+                                  "Envoie /actions seule, sans argument ni pièce jointe.")
+                    resultat = {"stopReason": "end_turn" if actions else "refusal", "tours": 0}
+                else:
+                    if rang is None:
+                        copie = session.recevoir_copie(parametres)
+                    with self._suivre(session, annulation or session.annulation) as signal:
+                        if copie is not None:
+                            resultat = self._copier(session, copie, signal)
+                        else:
+                            resultat = self._prompt(session, parametres, signal, rang)
             elif methode == "session/cancel":
                 self._annuler(parametres)
                 return None
@@ -401,11 +465,17 @@ class ServeurACP:
             yield signal
         except Annulation:
             annule = True
+        except Exception:
+            suivi.partiel = True
+            raise
         finally:
             session.tour.ecriture = None
+            del session.tour.suivi
             with self._etat:
                 session.engages.discard(suivi)
                 annule = annule or signal.is_set()
+                if not self._ferme:
+                    session.dernier_bilan = suivi.bilan(annule)
                 # La boucle ordinaire traite déjà les pertes de retour hors annulation.
                 copie_incertaine = suivi.incertain and suivi.empreinte.startswith("copie:")
                 if suivi.empreinte and (annule or copie_incertaine):
@@ -557,6 +627,7 @@ class ServeurACP:
 
     def _etat_outil(self, session: Session, carte: dict) -> None:
         suivi = session.tour.suivi
+        chemin = None
         if carte["toolCallId"] == suivi.appel:
             # Même si le tour est arrêté, rendre le résultat du geste déjà engagé.
             # Le résumé est abrégé et un accord de session n'a pas de nouvelle
@@ -565,11 +636,13 @@ class ServeurACP:
             if (carte["kind"] == "edit" and carte["status"] == "completed"
                     and cible is not None and session.racine in cible.parents):
                 carte["locations"] = [{"path": str(cible)}]
+                chemin = cible.relative_to(session.racine)
             suivi.incertain |= carte["status"] == "failed"
             suivi.appel = None
             suivi.cible = None
         else:
             session.verifier_annulation()
+        suivi.resultat(carte["toolCallId"], carte["status"] == "completed", chemin)
         self.notifier(session.identifiant, carte)
         session.verifier_annulation()
 
@@ -684,7 +757,16 @@ class ServeurACP:
                     session.auto.add(nom)
                 return "allow"
 
-        return demander
+        def suivre(nom, args):
+            decision = demander(nom, args)
+            suivi = session.tour.suivi
+            if decision == "refuse":
+                suivi.noter(_libelle_action(nom) + " refusée.")
+            else:
+                suivi.en_attente[session.tour.appel] = nom
+            return decision
+
+        return suivre
 
     @contextmanager
     def _avant_ecriture(self, session, args, messages, debut):
@@ -790,6 +872,8 @@ class ServeurACP:
         """À la perte du canal, aucun geste ne doit attendre un client disparu."""
         with self._etat:
             self._ferme = True
+            for session in self.sessions.values():
+                session.dernier_bilan = None
             for attente in self._attente.values():
                 attente.reponse.set()
 
@@ -839,6 +923,11 @@ class ServeurACP:
                     # peut annuler dès la ligne suivante, avant son démarrage.
                     params = message.get("params")
                     session = self.sessions.get(self._identifiant_session(params))
+                    # Une consultation locale n'entre pas dans les consignes
+                    # qu'une autre demande relira au retour d'un vote.
+                    if session and _commande_actions(params.get("prompt") or []) is not None:
+                        lancer(message)
+                        continue
                     signal = session.annulation if session else None
                     # Numéroter avant de démarrer les fils, sans se fier aux id du client.
                     rang = next(self._ordre)

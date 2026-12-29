@@ -82,6 +82,10 @@ Avec `--serve`, Golem demande au client de confirmer une écriture, une commande
 
 Après une écriture réussie dans le dossier de la session, Golem joint au résultat de l’outil le chemin complet du fichier, même si tu avais déjà donné ton accord pour toute la session. Selon ton éditeur, tu peux le retrouver dans les détails de l’appel. Ce chemin indique où l’outil est intervenu. Le contenu a pu changer depuis.
 
+Pour vérifier la dernière demande terminée, envoie `/actions` seule dans l’éditeur. Golem affiche les résultats des outils et les chemins relatifs des écritures confirmées. Les demandes en cours sont exclues. Une annulation peut arriver après une écriture. Si un résultat manque, vérifie le fichier avant de recommencer.
+
+Golem garde ce bilan en mémoire pour cette conversation, jusqu’à la fin de la demande suivante ou à la déconnexion. Il signale les listes incomplètes et conserve les 20 derniers résultats au maximum. Consulter le bilan ne relance rien, ne lit aucun fichier et n’ajoute rien au dialogue du modèle. L’éditeur peut conserver ce qu’il affiche. Si ton éditeur intercepte les commandes ou ajoute des pièces jointes, consulte les détails des outils dans l’éditeur.
+
 Autoriser une délégation permet de confier la tâche. Si celle-ci doit écrire un fichier, l’éditeur te demande encore de confirmer l’écriture, sauf si tu as déjà choisi pour cet outil dans la session. Une tâche déléguée peut utiliser les outils de lecture et d’écriture qui restent disponibles et autorisés. Elle reçoit sa propre consigne et le contexte joint à cette consigne. Elle peut donc nécessiter plusieurs appels au modèle.
 
 Après deux minutes sans réponse, la même question reste ouverte. Tu peux encore accepter ou refuser tant que le client reste connecté. Annuler la demande en cours ou fermer la connexion interrompt les confirmations en attente. Golem ne mémorise aucune décision pour la prochaine connexion.
