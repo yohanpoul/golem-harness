@@ -56,7 +56,9 @@ Pour une écriture ordinaire, Golem contrôle le retour de l’outil, la présen
 
 Tape `/stop` pour interrompre la suite du tour, y compris une tâche déléguée. Un appel ou un outil déjà engagé peut encore se terminer. Vérifie son résultat avant de recommencer. Le chat reste disponible pour consulter l’état et la file. Utilise `/queue list` pour voir les messages en attente et `/queue clear` pour vider la file.
 
-Sur macOS et Linux, Golem peut interrompre son échange avec le client persistant même si celui-ci ne répond plus. Le délai par appel est de cinq minutes par défaut, envoi et réception compris. Une réponse partielle ne prolonge pas ce délai. Après un arrêt ou une expiration, Golem ferme ce client avant de poursuivre la file. Il suspend la répétition de la demande dont le résultat reste incertain. Un autre type de connexion, une demande isolée ou un outil peut encore retenir la file jusqu’à son retour.
+Sur macOS et Linux, Golem peut interrompre son échange avec le client persistant même si celui-ci ne répond plus. Le délai par appel est de cinq minutes par défaut, envoi et réception compris. Une réponse partielle ne prolonge pas ce délai. Après un arrêt ou une expiration, Golem attend jusqu’à 1,5 seconde que ce client quitte, puis autant après un arrêt forcé si nécessaire. Tant que le système ne confirme pas la fin du client, Golem signale le blocage à la prochaine demande qui nécessiterait de le remplacer.
+
+La fermeture du client local ne garantit pas l’arrêt du traitement à distance. Golem suspend la répétition de la demande dont le résultat reste incertain. Un autre type de connexion, une demande isolée ou un outil peut encore retenir la file jusqu’à son retour.
 
 `/tools disable ecrire` retire immédiatement l’outil d’écriture du chat. Un autre outil, par exemple celui qui exécute des commandes, peut aussi modifier des fichiers. Vérifie la liste avec `/tools`. Rétablis l’écriture avec `/tools enable ecrire`. Le chat mémorise ce réglage dans son dossier. Pour appliquer le changement après le tour en cours, utilise `/queue add /tools disable ecrire`. Les autres commandes locales se tapent directement.
 

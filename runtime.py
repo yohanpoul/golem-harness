@@ -47,7 +47,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -93,6 +93,10 @@ class _DelaiClient(EnvoiIncertain):
 
 class _FinNonConfirmee(EnvoiIncertain):
     """Un texte lisible peut être le préfixe d'une autre instruction."""
+
+
+class _FermetureEnCours(ModeleError):
+    """Le système n'a pas encore confirmé la fin du client précédent."""
 
 
 class Interruption(Exception):
@@ -777,6 +781,25 @@ def _lignes_client(entree: int, sortie: int, diagnostic: Optional[int],
             os.set_blocking(entree, bloquant)
 
 
+def _arreter_client(proc: subprocess.Popen) -> None:
+    """Attendre une fin confirmée, même après un signal, sans attente illimitée."""
+    if proc.stdin is not None:
+        with suppress(OSError):
+            proc.stdin.close()
+    try:
+        try:
+            proc.wait(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            with suppress(OSError):
+                proc.kill()
+            proc.wait(timeout=1.5)
+    finally:
+        for flux in (proc.stdout, proc.stderr):
+            if flux is not None:
+                with suppress(OSError):
+                    flux.close()
+
+
 class ModeleCLI:
     """Un modèle atteint par un client en ligne de commande (`agy`).
 
@@ -814,6 +837,7 @@ class ModeleCLI:
         self._persistant = persistant and runner is None and self._est_agy()
         self._lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
+        self._fin_en_attente: Optional[subprocess.Popen] = None
         self._dossier_neutre: Optional[Path] = None
         self._tours_session = 0
         if self._persistant:
@@ -853,6 +877,9 @@ class ModeleCLI:
         if self._proc is not None and self._proc.poll() is None:
             return self._proc
         self._fermer_interne()
+        if self._fin_en_attente is not None:
+            raise _FermetureEnCours(
+                "La fin du client précédent reste à confirmer. Aucun nouveau message envoyé.")
         self._dossier_neutre = Path(tempfile.mkdtemp(prefix="golem-agy-"))
         try:
             self._proc = subprocess.Popen(
@@ -881,23 +908,25 @@ class ModeleCLI:
                 pass
 
     def _fermer_interne(self) -> None:
+        # Une fermeture restée incertaine ne doit ni recycler ce client
+        # ni libérer son dossier tant que le système le signale actif.
+        if self._fin_en_attente is not None:
+            try:
+                if self._fin_en_attente.poll() is None:
+                    return
+            except OSError:
+                return
+            self._fin_en_attente = None
         proc = self._proc
         self._proc = None
         self._tours_session = 0
         self._echanges.clear()
         if proc is not None:
             try:
-                if proc.stdin:
-                    proc.stdin.close()
-            except OSError:
-                pass
-            try:
-                proc.wait(timeout=1.5)
-            except Exception:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
+                _arreter_client(proc)
+            except (subprocess.TimeoutExpired, OSError):
+                self._fin_en_attente = proc
+                return
         if self._dossier_neutre is not None:
             shutil.rmtree(self._dossier_neutre, ignore_errors=True)
             self._dossier_neutre = None
@@ -2070,6 +2099,10 @@ class BoucleAgent:
                     rapport = self._echouer(tour, avis, "gevurah")
                     rapport.avis = avis
                     rapport.envoi_incertain = True
+                    return rapport
+                except _FermetureEnCours as exc:
+                    rapport = self._echouer(tour - 1, str(exc), "gevurah")
+                    rapport.avis = str(exc)
                     return rapport
                 except ModeleError as exc:
                     self._journaler(f"[tour {tour}] échec : {exc}")

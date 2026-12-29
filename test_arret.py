@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import os
 import select
+import subprocess
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
-from unittest.mock import Mock, patch
+from pathlib import Path
+from unittest.mock import Mock, call, patch
 
 from capacite import Fenetre
 from noyau import HarnaisKabbalistique, Inscription
@@ -19,6 +21,75 @@ def construire(modele, outils=None, **options):
     h = HarnaisKabbalistique(Inscription(
         portee="test", permissions=outils.noms(), duree="un essai", proprietaire="test"))
     return BoucleAgent(h, modele, outils, **options)
+
+
+class TestFermetureClient(unittest.TestCase):
+    def setUp(self):
+        self.modele = ModeleCLI(["agy"], model="test")
+        self.proc = Mock()
+        self.modele._proc = self.proc
+        self.addCleanup(self.modele.fermer)
+
+    def test_fin_normale_ferme_les_deux_sorties_une_fois(self):
+        self.modele.fermer()
+        self.modele.fermer()
+        self.assertEqual(self.proc.mock_calls, [
+            call.stdin.close(), call.wait(timeout=1.5),
+            call.stdout.close(), call.stderr.close()])
+
+    def test_fin_forcee_attend_le_code_et_ferme_aussi_la_derniere_sortie(self):
+        self.proc.wait.side_effect = [subprocess.TimeoutExpired("client", 1.5), -9]
+        self.proc.stdout.close.side_effect = OSError("fermeture")
+        self.modele.fermer()
+        self.assertEqual(self.proc.mock_calls, [
+            call.stdin.close(), call.wait(timeout=1.5), call.kill(),
+            call.wait(timeout=1.5), call.stdout.close(), call.stderr.close()])
+
+    def test_sans_confirmation_pas_de_remplacement_avant_la_fin_observee(self):
+        self.proc.wait.side_effect = subprocess.TimeoutExpired("client", 1.5)
+        self.proc.kill.side_effect = OSError("signal refusé")
+        self.proc.poll.return_value = None
+        nouveau = Mock()
+        nouveau.stdin.write.side_effect = len
+        nouveau.stdout.readline.return_value = '{"event":"result","result":{"response":"FIN: reçu"}}'
+        boucle = construire(self.modele)
+        with patch("runtime.subprocess.Popen", return_value=nouveau) as ouvrir, \
+                patch("runtime.shutil.rmtree") as liberer, \
+                patch("runtime.tempfile.mkdtemp", return_value="autre") as creer:
+            self.modele._dossier_neutre = Path("premier")
+            self.addCleanup(setattr, self.modele, "_dossier_neutre", None)
+            self.modele.fermer()
+            self.modele.prechauffer()
+            r = boucle.tourner("Question indépendante")
+            self.assertFalse(r.termine or r.envoi_incertain or r.appels)
+            self.assertIn("client précédent", r.avis or "")
+            self.assertEqual(r.tours, 0)
+            self.proc.kill.assert_called_once_with()
+            self.assertEqual(self.proc.wait.call_count, 2)
+            self.proc.stdout.close.assert_called_once_with()
+            self.proc.stderr.close.assert_called_once_with()
+            ouvrir.assert_not_called()
+            creer.assert_not_called()
+            liberer.assert_not_called()
+
+            self.proc.poll.return_value = 0
+            self.assertEqual(boucle.tourner("Question indépendante").reponse, "reçu")
+            liberer.assert_called_once_with(Path("premier"), ignore_errors=True)
+            ouvrir.assert_called_once()
+            nouveau.stdin.write.assert_called_once()
+            self.modele.fermer()
+
+    def test_signal_accepte_sans_code_de_fin_et_verification_indisponible(self):
+        self.proc.wait.side_effect = subprocess.TimeoutExpired("client", 1.5)
+        self.proc.poll.side_effect = OSError("détail privé")
+        self.modele.fermer()
+        with patch("runtime.subprocess.Popen") as ouvrir:
+            r = construire(self.modele).tourner("Autre question")
+            self.assertIn("client précédent", r.avis or "")
+            self.assertNotIn("privé", r.avis or "")
+            self.assertFalse(r.appels)
+            self.proc.kill.assert_called_once_with()
+            ouvrir.assert_not_called()
 
 
 @unittest.skipUnless(os.name == "posix", "tubes du client persistant")
