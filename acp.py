@@ -107,6 +107,7 @@ class _Suivi:
     """Une demande du client peut comprendre plusieurs écritures, même déléguées."""
     empreinte: str = ""
     appel: Optional[str] = None
+    cible: Optional[Path] = None
     incertain: bool = False
 
 
@@ -558,8 +559,15 @@ class ServeurACP:
         suivi = session.tour.suivi
         if carte["toolCallId"] == suivi.appel:
             # Même si le tour est arrêté, rendre le résultat du geste déjà engagé.
+            # Le résumé est abrégé et un accord de session n'a pas de nouvelle
+            # question. Rattacher le chemin vérifié au départ de ce seul appel.
+            cible = suivi.cible
+            if (carte["kind"] == "edit" and carte["status"] == "completed"
+                    and cible is not None and session.racine in cible.parents):
+                carte["locations"] = [{"path": str(cible)}]
             suivi.incertain |= carte["status"] == "failed"
             suivi.appel = None
+            suivi.cible = None
         else:
             session.verifier_annulation()
         self.notifier(session.identifiant, carte)
@@ -742,6 +750,7 @@ class ServeurACP:
                             raise Annulation()
                         suivi.empreinte = empreinte
                         suivi.appel = session.tour.appel
+                        suivi.cible = fichier
                         session.engages.add(suivi)
                         if choix == "allow-always":
                             session.auto.add("ecrire")

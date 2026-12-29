@@ -80,6 +80,8 @@ Si tu relies ton propre client, utilise l’identifiant renvoyé par `session/ne
 
 Avec `--serve`, Golem demande au client de confirmer une écriture, une commande ou une tâche déléguée. Vérifie la cible et l’action proposées. Tu peux accepter ou refuser une fois, ou appliquer ton choix à toutes les utilisations de cet outil dans cette session. Une lecture déjà autorisée peut continuer pendant l’attente.
 
+Après une écriture réussie dans le dossier de la session, Golem joint au résultat de l’outil le chemin complet du fichier, même si tu avais déjà donné ton accord pour toute la session. Selon ton éditeur, tu peux le retrouver dans les détails de l’appel. Ce chemin indique où l’outil est intervenu. Le contenu a pu changer depuis.
+
 Autoriser une délégation permet de confier la tâche. Si celle-ci doit écrire un fichier, l’éditeur te demande encore de confirmer l’écriture, sauf si tu as déjà choisi pour cet outil dans la session. Une tâche déléguée peut utiliser les outils de lecture et d’écriture qui restent disponibles et autorisés. Elle reçoit sa propre consigne et le contexte joint à cette consigne. Elle peut donc nécessiter plusieurs appels au modèle.
 
 Après deux minutes sans réponse, la même question reste ouverte. Tu peux encore accepter ou refuser tant que le client reste connecté. Annuler la demande en cours ou fermer la connexion interrompt les confirmations en attente. Golem ne mémorise aucune décision pour la prochaine connexion.

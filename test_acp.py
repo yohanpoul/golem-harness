@@ -896,6 +896,10 @@ class TestACP(unittest.TestCase):
                     outil, = [c for c in cartes if c.get("kind") == "edit"]
                     self.assertEqual(q["params"]["toolCall"]["toolCallId"], outil["toolCallId"])
                     self.assertEqual("failed" if perdu else "completed", outil["status"])
+                    if perdu:
+                        self.assertNotIn("locations", outil)
+                    else:
+                        self.assertEqual(q["params"]["toolCall"]["locations"], outil["locations"])
                     self.assertIn("annul", self.fragments()[-1])
                     self.assertIn("écriture", self.fragments()[-1])
                     if perdu:
@@ -1164,6 +1168,11 @@ class TestACP(unittest.TestCase):
                 actions = [json.loads(e)["params"]["update"] for e in self.envois
                            if "session/update" in e and "toolCallId" in e]
                 attendus = {premier["toolCallId"]: "other"}
+                for carte in actions:
+                    if carte["kind"] == "edit":
+                        self.assertEqual(carte["locations"], [{"path": str(cible.resolve())}])
+                    else:
+                        self.assertNotIn("locations", carte)
                 if option == "allow-once":
                     attendus[geste["toolCallId"]] = "edit"
                     self.assertEqual(cible.read_bytes(), b"fait")
@@ -1566,6 +1575,42 @@ class TestACP(unittest.TestCase):
         self.assertEqual("edit", appel["kind"])
         self.assertEqual("completed", appel["status"])
         self.assertIn("geste.txt", appel["rawOutput"])
+        self.assertEqual(geste["locations"], appel["locations"])
+
+    def teste_la_cible_effective_reste_lisible_apres_accord_de_session(self):
+        debut = "notes/" + "p" * 132
+        noms = [debut + "-a.txt", debut + "-b.txt"]
+        session = self._ouvrir_ecriture([
+            'OUTIL: ecrire ' + dit({"chemin": nom, "contenu": "texte-test-709"})
+            for nom in noms
+        ] + ["FIN: fait."])
+        with self._en_attente(session) as (demande, premier):
+            self._choisir(demande, "allow-always")
+            self.assertEqual(premier.result(3)["stopReason"], "end_turn")
+        self.assertEqual(self.prompt(session, "suite")["stopReason"], "end_turn")
+        self.assertEqual(1, sum("session/request_permission" in s for s in self.envois))
+        cartes = [json.loads(e)["params"]["update"] for e in self.envois
+                  if "session/update" in e and "toolCallId" in e]
+        self.assertEqual(len(cartes), 3)
+        self.assertEqual(cartes[1]["rawOutput"], cartes[2]["rawOutput"])
+        self.assertNotIn("texte-test-709", dit(cartes))
+        for carte, nom in zip(cartes[1:], noms):
+            cible = self.dossier / nom
+            self.assertEqual(carte["locations"], [{"path": str(cible.resolve())}])
+            self.assertEqual(cible.read_text(), "texte-test-709")
+
+    def teste_la_carte_ne_publie_pas_un_emplacement_hors_session(self):
+        identifiant = self.ouvre()
+        session = self.serveur.sessions[identifiant]
+        with self.serveur._suivre(session, threading.Event()):
+            suivi = session.tour.suivi
+            suivi.appel = "1"
+            suivi.cible = session.racine.parent / "ailleurs.txt"
+            self.serveur._etat_outil(session, {
+                "toolCallId": "1", "sessionUpdate": "tool_call", "kind": "edit",
+                "status": "completed", "title": "écriture",
+            })
+        self.assertNotIn("locations", json.loads(self.envois[-1])["params"]["update"])
 
     def teste_deux_courses_n_ajoutent_pas_de_fragments_en_trop(self):
         self.serveur = acp.ServeurACP(
@@ -2198,6 +2243,8 @@ class TestACP(unittest.TestCase):
         avis = [json.loads(b)["params"].get("update", {}) for b in self.envois]
         outils = [u for u in avis if u.get("sessionUpdate") == "tool_call"]
         self.assertEqual(["read", "edit"], [o["kind"] for o in outils])
+        self.assertNotIn("locations", outils[0])
+        self.assertEqual(demande["params"]["toolCall"]["locations"], outils[1]["locations"])
         self.assertEqual("ARDOISE", outils[0]["rawOutput"])
         self.assertEqual(demande["params"]["toolCall"]["toolCallId"], outils[1]["toolCallId"])
         boucle = self.serveur.sessions[session].boucle
