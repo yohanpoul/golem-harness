@@ -24,6 +24,7 @@ sobre de `_discuter` (rien n'est perdu).
 from __future__ import annotations
 
 import functools
+import threading
 import os
 import re
 import subprocess
@@ -31,7 +32,10 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterator, Optional
+
+if TYPE_CHECKING:
+    from textual.binding import BindingType
 
 try:
     from textual.app import App, ComposeResult
@@ -43,10 +47,14 @@ try:
 
     TEXTUAL = True
 except ImportError:  # pas de Textual : le REPL sobre prend le relais
+    if TYPE_CHECKING:
+        raise
+    App = object
     TEXTUAL = False
 
 from runtime import BoucleAgent, ModeleError
 import commandes as _cmd
+import extraits
 import config as _config
 import providers as _providers
 
@@ -1262,6 +1270,15 @@ if TEXTUAL:
 
 
 
+def _fermer_modele(modele: object) -> None:
+    fermer = getattr(modele, "fermer", None)
+    if callable(fermer):
+        try:
+            fermer()
+        except Exception:
+            pass
+
+
 def discuter_tui(
     boucle: BoucleAgent,
     harnais,
@@ -1288,11 +1305,7 @@ def discuter_tui(
     boucle._journal = app._journal
     boucle._sur_delta = app._sur_delta
     app.run()
-    if hasattr(boucle.modele, "fermer"):
-        try:
-            boucle.modele.fermer()
-        except Exception:
-            pass
+    _fermer_modele(boucle.modele)
     if app._relancer_apres_sortie:
         os.execv(sys.executable, [sys.executable, *sys.argv])
     return 0
@@ -1306,14 +1319,14 @@ class GolemConversation(App):
     # harnais Textual ; ce qui est copié au relâchement est son effet.
     ALLOW_SELECT = True
 
-    BINDINGS = [
+    BINDINGS: ClassVar[list[BindingType]] = [
         Binding("enter", "envoyer", "Envoyer", priority=True),
         Binding("ctrl+j", "saut_de_ligne", "Nouvelle ligne", priority=True),
         Binding("ctrl+p", "palette", "Commandes", priority=True),
         Binding("ctrl+t", "theme", "Thème clair/sombre", priority=True),
         Binding("ctrl+q", "quitter", "Quitter", priority=True),
         Binding("ctrl+c", "copier", "Copier", priority=True),
-    ]
+    ] if TEXTUAL else []
 
     def __init__(
         self,
@@ -1361,6 +1374,7 @@ class GolemConversation(App):
         self._statusbar_visible = bool(cfg.get("statusbar", True))
         self._goal = str(cfg.get("goal", "") or "")
         self._file_attente: list[str] = []
+        self._arret_extraits: Optional[threading.Event] = None
         self._outils_sauves: dict[str, object] = {}
         self._worker_tour = None
         self._stats_tours = 0
@@ -1414,15 +1428,17 @@ class GolemConversation(App):
         if not self._statusbar_visible:
             self._appliquer_statusbar()
         self._maj_chrome()
-        if not self.is_headless and hasattr(self.boucle.modele, "prechauffer"):
-            self.run_worker(self.boucle.modele.prechauffer, thread=True)
+        self._prechauffer()
+
+    def _prechauffer(self) -> None:
+        prechauffer = getattr(self.boucle.modele, "prechauffer", None)
+        if not self.is_headless and callable(prechauffer):
+            self.run_worker(prechauffer, thread=True)
 
     def on_unmount(self) -> None:
-        if hasattr(self.boucle.modele, "fermer"):
-            try:
-                self.boucle.modele.fermer()
-            except Exception:
-                pass
+        if self._arret_extraits is not None:
+            self._arret_extraits.set()
+        _fermer_modele(self.boucle.modele)
 
     def _ajouter_entree(self, entree: dict) -> None:
         entree_datee = dict(entree)
@@ -1541,6 +1557,14 @@ class GolemConversation(App):
             return
         analyse = _cmd.analyser_commande_slash(texte)
         zone.text = ""
+        if analyse and analyse[0] == "extraits":
+            if self._occupe:
+                self._ajouter_entree({"type": "note", "texte": "Tour en cours. Redemande les extraits à la fin."})
+            elif not extraits.commande(texte):
+                self._ajouter_entree({"type": "note", "texte": extraits.AIDE})
+            else:
+                self._envoyer_prompt(texte, ephemere=True, passages=True)
+            return
         if self._occupe:
             if analyse and analyse[0] in {
                 "stop", "queue", "status", "context", "usage", "help", "retry", "copy"
@@ -1589,12 +1613,14 @@ class GolemConversation(App):
         *,
         demande: dict | None = None,
         ephemere: bool = False,
+        passages: bool = False,
     ) -> None:
         if demande is not None:
             # Tant que la boucle n'a pas rendu son bilan, la sûreté est inconnue.
             demande["relance_sure"] = False
         self._stats_chars_in += len(texte)
-        prompt_eff = self._preparer_prompt_avec_preferences(texte)
+        prompt_eff = texte if passages else self._preparer_prompt_avec_preferences(texte)
+        self._arret_extraits = threading.Event() if passages else None
         self._occupe = True
         self._actions_tour = []
         self._tampon_flux = ""
@@ -1602,10 +1628,12 @@ class GolemConversation(App):
         self._debut_tour = time.monotonic()
         self._texte_etat("réfléchit…")
         if self.is_headless:
-            self._tourner(prompt_eff, ephemere=ephemere, demande=demande)
+            self._tourner(prompt_eff, signal=self._arret_extraits,
+                          ephemere=ephemere, demande=demande)
         else:
             self._worker_tour = self.run_worker(
-                functools.partial(self._tourner, prompt_eff, ephemere=ephemere, demande=demande),
+                functools.partial(self._tourner, prompt_eff, signal=self._arret_extraits,
+                                 ephemere=ephemere, demande=demande),
                 thread=True,
                 exclusive=True,
             )
@@ -1619,7 +1647,7 @@ class GolemConversation(App):
                 pass
 
     def _basculer_outil(self, nom: str, *, activer: bool, persister: bool = True) -> tuple[bool, str]:
-        registre = getattr(self.boucle.outils, "_vases", None)
+        registre = getattr(self.boucle.outils, "_outils", None)
         if not isinstance(registre, dict):
             return False, "registre d'outils indisponible"
         if activer:
@@ -1652,12 +1680,7 @@ class GolemConversation(App):
                 return
             except Exception:
                 pass
-        fermer = getattr(modele, "fermer", None)
-        if callable(fermer):
-            try:
-                fermer()
-            except Exception:
-                pass
+        _fermer_modele(modele)
 
     def _borner_positions(self) -> None:
         # La boucle et /compress ne gardent que la fin du fil.
@@ -1874,17 +1897,17 @@ class GolemConversation(App):
             })
             return
         if nom == "stop":
+            if self._arret_extraits is not None:
+                self._arret_extraits.set()
+                self._texte_etat("arrêt demandé")
+                return
             if self._worker_tour is not None:
                 try:
                     self._worker_tour.cancel()
                 except Exception:
                     pass
                 self._worker_tour = None
-            if hasattr(self.boucle.modele, "fermer"):
-                try:
-                    self.boucle.modele.fermer()
-                except Exception:
-                    pass
+            _fermer_modele(self.boucle.modele)
             self._occupe = False
             self._masquer_flux()
             self._texte_etat("interrompu")
@@ -1906,7 +1929,7 @@ class GolemConversation(App):
                 return
             texte_q = morceaux[1] if sous == "add" and len(morceaux) > 1 else args.strip()
             commande = _cmd.analyser_commande_slash(texte_q)
-            if commande and commande[0] in {"copy", "retry"}:
+            if commande and commande[0] in {"copy", "retry", "extraits"}:
                 self._ajouter_entree({"type": "note", "texte": "Tape cette commande directement, hors de la file."})
                 return
             self._file_attente.append(texte_q)
@@ -2594,12 +2617,7 @@ class GolemConversation(App):
             self.query_one("#saisie", TextArea).focus()
             return
 
-        ancien = self.boucle.modele
-        if hasattr(ancien, "fermer"):
-            try:
-                ancien.fermer()
-            except Exception:
-                pass
+        _fermer_modele(self.boucle.modele)
 
         self.boucle.modele = nouveau_modele
         self.modele_nom = nom_m
@@ -2615,8 +2633,7 @@ class GolemConversation(App):
             base_url=base_url,
         )
 
-        if not self.is_headless and hasattr(nouveau_modele, "prechauffer"):
-            self.run_worker(nouveau_modele.prechauffer, thread=True)
+        self._prechauffer()
 
         self._maj_chrome()
         details = [f"{nom_m} ({fourn_id})"]
@@ -2656,6 +2673,8 @@ class GolemConversation(App):
 
     def _executer_update_worker(self) -> None:
         try:
+            if self._sur_update is None:
+                raise RuntimeError("Mise à jour indisponible.")
             ok, message = self._sur_update()
         except Exception as exc:
             self._emettre(self._clore_mise_a_jour, False, str(exc))
@@ -2679,10 +2698,12 @@ class GolemConversation(App):
             self._texte_etat("échec mise à jour")
             self.query_one("#saisie", TextArea).focus()
 
-    def _tourner(self, texte: str, *, ephemere: bool = False, demande: dict | None = None) -> None:
+    def _tourner(self, texte: str, *, signal: Optional[threading.Event] = None,
+                 ephemere: bool = False, demande: dict | None = None) -> None:
         """Le tour complet de la boucle, hors thread principal."""
         try:
-            rapport = self.boucle.tourner(texte, ephemere=ephemere)
+            rapport = self.boucle.tourner(texte, demande_extraits=signal is not None,
+                                          arret_extraits=signal, ephemere=ephemere)
         except ModeleError as exc:
             self._emettre(self._clore_tour, None, f"échec : {exc}", ephemere, demande)
             return
@@ -2710,7 +2731,18 @@ class GolemConversation(App):
                 })
             self._actions_tour = []
 
-        if erreur is not None:
+        if self._arret_extraits is not None:
+            # La réponse peut reprendre le texte du fichier. Affichage simple, sans historique.
+            if self._arret_extraits.is_set():
+                message = "Demande interrompue. Un envoi déjà engagé a pu aboutir."
+            elif rapport is None:
+                message = "Extraits indisponibles. Vérifie les droits et le modèle."
+            else:
+                message = rapport.reponse if rapport.termine else rapport.avis
+            self._arret_extraits = None
+            self._rendre_entree(self.query_one("#salon", RichLog), {"type": "note", "texte": message})
+            self._texte_etat("prêt")
+        elif erreur is not None:
             self._ajouter_entree({"type": "erreur", "texte": erreur})
             if demande is not None:
                 self._sauvegarder_session_courante()
@@ -2796,7 +2828,6 @@ class GolemConversation(App):
 
     def _emettre(self, fn, *args) -> None:
         """Renvoyer vers le fil de l'app, quel que soit le fil d'origine."""
-        import threading
 
         if threading.current_thread() is threading.main_thread():
             fn(*args)

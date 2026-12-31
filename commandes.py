@@ -32,7 +32,7 @@ from typing import Any, Optional
 
 import config as _config
 import providers
-from runtime import VERSION, ModeleAPI, ModeleCLI, ModeleError, ModeleSimule
+from runtime import VERSION, Modele, ModeleAPI, ModeleCLI, ModeleError, ModeleSimule
 
 EFFORTS_VALIDES: tuple[str, ...] = (
     "",
@@ -80,6 +80,8 @@ REGISTRE_COMMANDES: tuple[CommandeDef, ...] = (
     CommandeDef("copy", "Session", "Copier la dernière réponse (ou la n° N) dans le presse-papiers", ("copier",), "[N]"),
     CommandeDef("compress", "Session", "Compacter le contexte pour libérer de la place", ("compact", "compacter"), "[N | --preview]"),
     CommandeDef("stop", "Session", "Interrompre immédiatement le tour en cours", ("cancel",)),
+    CommandeDef("extraits", "Session", "Envoyer au modèle les seuls passages choisis", (),
+                "<fichier> <ligne> <motif> <premier|dernier|numéro|tous> <+N|-N> [question]"),
     CommandeDef("btw", "Session", "Poser une question rapide sans toucher au fil principal", (), "<question>"),
     CommandeDef("queue", "Session", "Mettre un message en file d'attente pour la suite", ("q",), "[message|list|clear]"),
     CommandeDef("goal", "Session", "Fixer un objectif durable suivi dans l'en-tête", ("objectif",), "[texte|show|clear]"),
@@ -324,7 +326,7 @@ def construire_nouveau_modele(
     base_url: str = "",
     cle_api: str = "",
     dossier_data: Optional[Path] = None,
-) -> tuple[object, str, str]:
+) -> tuple[Modele, str, str]:
     """Construit un nouveau modèle à chaud depuis `/modele` ou l'assistant interactif.
 
     Retourne `(objet_modele, nom_modele, id_fournisseur)`.

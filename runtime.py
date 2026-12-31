@@ -47,6 +47,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, ContextManager, Iterable, Optional, Protocol
 
+import extraits
 from noyau import (
     Ame,
     Golem,
@@ -788,9 +789,23 @@ class Outils:
 
     def __init__(self) -> None:
         self._outils: dict[str, Outil] = {}
+        self._lecture_native: Optional[tuple[Path, Outil, Outil]] = None
 
     def enregistrer(self, nom: str, description: str, fonction: Callable[..., str]) -> None:
         self._outils[nom] = Outil(nom=nom, description=description, fonction=fonction)
+
+    def lier_extraits(self, base: Path) -> None:
+        """Mémoriser les deux outils natifs sans exposer de nouvelle action au modèle."""
+        if "lire" in self._outils and "chercher" in self._outils:
+            self._lecture_native = (base, self._outils["lire"], self._outils["chercher"])
+
+    def racine_extraits(self) -> Optional[Path]:
+        if self._lecture_native is not None:
+            base, lire, chercher = self._lecture_native
+            if (self._outils.get("lire") is lire and self._outils.get("chercher") is chercher
+                    and {"lire", "chercher"}.issubset(self.noms())):
+                return base
+        return None
 
     def noms(self) -> list[str]:
         return list(self._outils)
@@ -1268,7 +1283,8 @@ class BoucleAgent:
                 return question
         return "Les dernières consignes ne confirment pas la même écriture."
 
-    def _prier_modele(self, messages: list[dict], *, isole: bool = False) -> str:
+    def _prier_modele(self, messages: list[dict], *, isole: bool = False,
+                      sans_flux: bool = False) -> str:
         """Appelle `modele.prier`, ou `prier_isole` pour un tour éphémère sur session persistante."""
         if isole and getattr(self.modele, "_persistant", False):
             prier_isole = getattr(self.modele, "prier_isole", None)
@@ -1281,7 +1297,7 @@ class BoucleAgent:
                 raise ModeleError("Réponse isolée sans texte.")
             return texte
         prier: Callable[..., str] = self.modele.prier
-        if self._sur_delta is not None:
+        if self._sur_delta is not None and not sans_flux:
             try:
                 avec_flux = "sur_delta" in inspect.signature(prier).parameters
             except (TypeError, ValueError):
@@ -1337,7 +1353,53 @@ class BoucleAgent:
         rapport.avis = avis
         return rapport
 
+    def _extraits(self, texte: str, arret: Optional[threading.Event]) -> RapportBoucle:
+        """Un envoi isolé, sans reprise du dialogue ni interprétation d'une action."""
+        def refus(avis: str, tours: int = 0) -> RapportBoucle:
+            rapport = self._rapport(False, None, tours, echec=avis)
+            rapport.avis = avis
+            return rapport
+
+        agent = self.harnais.golem
+        base = self.outils.racine_extraits()
+
+        def autorise() -> bool:
+            return (base is not None and self.outils.racine_extraits() == base
+                    and agent.statut == StatutGolem.VIVANT and agent.peut("lire")
+                    and agent.peut("chercher") and not (arret and arret.is_set()))
+
+        try:
+            demande = extraits.analyser(texte)
+            if (base is None or not autorise()
+                    or self._refuse("chercher", {"motif": demande.motif, "chemin": demande.chemin})
+                    or self._refuse("lire", {"chemin": demande.chemin}) or not autorise()):
+                return refus("Lecture ou recherche indisponible. Rien envoyé au modèle.")
+            messages, avis = extraits.preparer(base, demande)
+        except extraits.Refus as exc:
+            return refus(str(exc))
+
+        if not messages:
+            return self._rapport(True, avis, 0)
+        if (self.max_tours < 1 or self.seuil_debordement < 1
+                or Retrait(self.seuil_debordement).doit_retirer(messages)):
+            return refus("Ces extraits dépassent la place disponible. Rien envoyé au modèle.")
+        if isinstance(self.modele, ModeleCLI) and not self.modele._persistant:
+            return refus("Ce programme ne permet pas de demande isolée. Rien envoyé.")
+        if not autorise():
+            return refus("Demande interrompue avant l’envoi.")
+        try:
+            reponse = self._prier_modele(messages, isole=True, sans_flux=True)
+        except Exception:
+            return refus("Réponse indisponible. L’envoi a pu avoir lieu. Aucun nouvel essai.", 1)
+        if not autorise():
+            return refus("Demande interrompue. L’envoi a pu avoir lieu.", 1)
+        resultat = reponse.strip().removeprefix("FIN:").strip() if isinstance(reponse, str) else ""
+        if not resultat or resultat.startswith("OUTIL:"):
+            return refus("Aucune réponse utilisable. Aucune action exécutée.", 1)
+        return self._rapport(True, avis + "\n\n" + resultat, 1)
+
     def tourner(self, tache: str, *, ephemere: bool = False,
+                demande_extraits: bool = False, arret_extraits: Optional[threading.Event] = None,
                 conserver_demande: bool = False, rang_demande: Optional[int] = None,
                 precedentes: Optional[dict[int, str]] = None) -> RapportBoucle:
         """Faire tourner la boucle sur une tâche, jusqu'à FIN ou à l'échec.
@@ -1363,11 +1425,15 @@ class BoucleAgent:
         if golem.statut == StatutGolem.FORME:
             golem.activer()  # la mission est le Nom qui active le golem
 
+        if demande_extraits:
+            ephemere = True
         execution = _Execution(tache, conserver_demande=conserver_demande and not ephemere)
         if execution.conserver_demande and not self.retrait_actif:
             execution.rang = rang_demande
         jeton = self._execution.set(execution)
         try:
+            if demande_extraits:
+                return self._extraits(tache, arret_extraits)
             return self._tourner(execution, ephemere, precedentes or {})
         finally:
             self._execution.reset(jeton)
