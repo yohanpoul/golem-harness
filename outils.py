@@ -32,6 +32,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import actions
 from noyau import HarnaisKabbalistique, Inscription
 from runtime import LIMITE_OBSERVATION, BoucleAgent, Outils
 
@@ -189,6 +190,7 @@ def construire_vases(
         LIMITE_RESULTATS. Les fichiers cachés et le dossier `.git` sont écartés :
         une recherche qui rend le dépôt entier ne guide personne.
         """
+        actions.observer(motif, chemin)
         dossiers = _racines_de(chemin)
         if chemin and not any(d.is_dir() for d in dossiers):
             return f"introuvable : {chemin}"

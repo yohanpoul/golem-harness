@@ -34,6 +34,18 @@ Dans le dialogue libre, si tu envoies un autre message pendant une demande d’�
 
 Certains éditeurs répondent automatiquement selon leurs réglages. Si tu veux décider toi-même, désactive l’approbation automatique dans ton éditeur.
 
+### Vérifier une recherche dans l’éditeur
+
+Avec `--serve`, envoie `/actions` seul après la réponse. Repère la recherche dans la liste et remplace la référence de cet exemple par la sienne.
+
+```text
+/actions verifier 2-1c4d26fb3980 ORME "mes notes"
+```
+
+Golem indique si le motif et le dossier correspondent ensemble à ceux reçus par l’outil. Il compare le texte exact, y compris les majuscules et les espaces. Mets les valeurs contenant des espaces entre guillemets. Omettre le dossier signifie que la recherche visait toutes les racines configurées. Le chemin `.` est distinct. Une correspondance reste possible après un échec. Elle ne prouve ni la lecture du dossier ni la présence du motif.
+
+Le bilan couvre les 20 dernières recherches vérifiables de la dernière demande terminée. Les références expirent à la fin de la demande suivante dans cette conversation ou à la déconnexion. Envoie chaque commande sur une seule ligne, sans pièce jointe. La vérification ne relit aucun fichier. Golem garde une empreinte en mémoire et ne transmet ni la commande ni son verdict au modèle. Le bilan ne reproduit pas les arguments. Les résultats ordinaires peuvent déjà les contenir. Ton éditeur peut conserver ce que tu saisis et plusieurs essais peuvent aider à deviner une valeur.
+
 ### Copier un texte exact dans un fichier
 
 Dans le dialogue d’un éditeur relié à Golem par `--serve`, envoie les deux lignes suivantes en **un seul message**.

@@ -44,6 +44,7 @@ from itertools import count
 from pathlib import Path
 from typing import Callable, Optional
 
+import actions
 import extraits
 from copie_exacte import Copie, commande_copie
 from noyau import StatutGolem
@@ -101,6 +102,7 @@ class Session:
         self.chemin_etat = chemin_etat
         self.racine = chemin_etat.parent.resolve()
         self.tour = threading.local()
+        self.dernier_bilan: Optional[actions.Bilan] = None
         self.annulation = threading.Event()
         self.verrou = threading.Lock()
         self.actifs: dict[int, tuple[str, threading.Event]] = {}
@@ -261,12 +263,26 @@ class ServeurACP:
                 resultat = self._nouvelle_session(parametres)
             elif methode == "session/prompt":
                 session = self.sessions.get(parametres.get("sessionId") or "")
-                if session is not None and rang is None:
-                    copie = session.recevoir_copie(parametres)
-                if session is not None and copie is not None:
-                    resultat = self._copier(session, copie, annulation)
-                else:
+                commande = actions.commande(parametres.get("prompt") or [])
+                if session is None:
                     resultat = self._prompt(parametres, annulation, rang)
+                elif commande is not None:
+                    with self._etat:
+                        bilan = session.dernier_bilan
+                    texte, raison = actions.consulter(commande, bilan)
+                    self.notifier(session.identifiant, {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": texte},
+                    })
+                    resultat = {"stopReason": raison, "tours": 0}
+                else:
+                    if rang is None:
+                        copie = session.recevoir_copie(parametres)
+                    with self._suivre(session):
+                        if copie is not None:
+                            resultat = self._copier(session, copie, annulation)
+                        else:
+                            resultat = self._prompt(parametres, annulation, rang)
             elif methode == "session/cancel":
                 self._annuler(parametres)
                 return None
@@ -308,6 +324,29 @@ class ServeurACP:
         self._diagnostic(f"[client] session ouverte : {session.identifiant} "
                         f"({dossier})")
         return {"sessionId": session.identifiant}
+
+    @contextmanager
+    def _suivre(self, session: Session):
+        """Publier les recherches à la fin de la demande, dans sa seule conversation."""
+        recherches: deque[actions.Recherche] = deque(maxlen=20)
+        session.tour.recherches = recherches
+        session.tour.partiel = False
+        try:
+            with actions.demande():
+                yield
+        finally:
+            del session.tour.recherches
+            lignes = ["Recherches de la dernière demande terminée dans cette conversation."]
+            if session.tour.partiel:
+                lignes.append("Bilan partiel. Seules les 20 dernières recherches sont indiquées.")
+            if recherches:
+                lignes.extend(f"- Recherche `{r.reference}`." for r in recherches)
+                lignes.append("La référence indique les arguments reçus, même en cas d’échec.")
+            else:
+                lignes.append("Aucune recherche vérifiable pour cette demande.")
+            with self._etat:
+                if not self._ferme:
+                    session.dernier_bilan = actions.Bilan("\n".join(lignes), tuple(recherches))
 
     def _copier(self, session: Session, copie: Copie, annulation) -> dict:
         """Une commande explicite ne passe ni dans le fil du modèle, ni dans ses relances."""
@@ -454,6 +493,12 @@ class ServeurACP:
             if carte is None:
                 return
             if carte["type"] == "outil":
+                if carte.get("nom") == "chercher":
+                    recherche = actions.terminer(session.tour.appel)
+                    if recherche is not None:
+                        recentes = session.tour.recherches
+                        session.tour.partiel |= len(recentes) == recentes.maxlen
+                        recentes.append(recherche)
                 self.notifier(session.identifiant, {
                     "sessionUpdate": "tool_call",
                     "toolCallId": session.tour.appel,
@@ -477,6 +522,8 @@ class ServeurACP:
                 identifiant = self._compteur
                 appel = f"{session.identifiant}:{identifiant}"
                 session.tour.appel = appel
+                if nom == "chercher":
+                    actions.attendre(appel)
                 if NATURES_OUTILS.get(nom) == "read":
                     return "allow"
                 if self._ferme:
@@ -643,6 +690,8 @@ class ServeurACP:
         """À la perte du canal, aucun geste ne doit attendre un client disparu."""
         with self._etat:
             self._ferme = True
+            for session in self.sessions.values():
+                session.dernier_bilan = None
             for attente in self._attente.values():
                 attente.reponse.set()
 
@@ -693,6 +742,11 @@ class ServeurACP:
                     params = message.get("params")
                     ident = params.get("sessionId") if isinstance(params, dict) else None
                     session = self.sessions.get(ident) if isinstance(ident, str) else None
+                    # Intercepter aussi avant la mise en file et le traitement des copies.
+                    if (session and isinstance(params, dict)
+                            and actions.commande(params.get("prompt") or []) is not None):
+                        lancer(message)
+                        continue
                     signal = session.annulation if session else None
                     # Numéroter avant de démarrer les fils, sans se fier aux id du client.
                     rang = next(self._ordre)
