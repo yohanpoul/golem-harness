@@ -53,6 +53,26 @@ Golem demande la permission habituelle, sauf si le choix pour cet outil vaut dé
 
 La commande exige un seul bloc de texte, sans pièce jointe. Le texte doit être non vide et la commande entière doit tenir dans la limite de la session. Un remplacement trop long sur le même chemin retire la copie en attente sans écrire. Certains éditeurs traitent les commandes commençant par une barre oblique ou modifient les espaces avant l’envoi. La vérification porte sur ce que le serveur reçoit.
 
+### Envoyer au modèle des extraits précis
+
+Dans le salon, en ligne de commande ou dans un éditeur relié par `--serve`, envoie cette commande sur une seule ligne, sans pièce jointe.
+
+~~~text
+/extraits notes/bord.txt 2 ORME dernier +7 "Quel code suit le mot ?"
+~~~
+
+Golem cherche le dernier `ORME` de la ligne 2 et transmet jusqu’à sept caractères **après** ce mot. Dans `ORME [LUNE] puis ORME [VENT]`, le passage transmis est ` [VENT]`. Choisis la largeur avec soin. Les caractères voisins peuvent contenir des informations privées.
+
+- Remplace `dernier` par `premier`, un numéro à partir de 1 ou `tous`. La recherche distingue les majuscules et compte les occurrences sans chevauchement.
+- Utilise `-7` pour lire **avant** le mot. Chaque extrait s’arrête au bord de la ligne ou à l’occurrence voisine. Golem accepte de 1 à 40 caractères par extrait, 20 extraits et 160 caractères de voisinage au total. Si la sélection ne tient pas, Golem te propose de la réduire, sans envoyer de liste partielle.
+- Mets les chemins ou les motifs contenant des espaces entre guillemets. La question finale est facultative. Sans question, Golem demande au modèle de citer les passages dans l’ordre.
+
+Le fichier doit être un texte UTF-8 de 2 Mio au maximum dans le dossier de travail de la session. En terminal, c’est le dossier indiqué par `--dossier`. Utilise un chemin relatif sans lien symbolique ni élément caché. La lecture et la recherche doivent être autorisées.
+
+La commande transmet au modèle la question, le motif, le numéro de ligne, le côté choisi, le nombre total d’occurrences et les extraits avec leur rang, leur colonne et une indication de coupe. Elle laisse de côté le chemin et la conversation. Une ligne vérifiée sans occurrence donne une réponse locale. Golem n’exécute aucun outil demandé dans la réponse et ne réutilise pas cet échange dans le dialogue. Ton éditeur et ton fournisseur peuvent conserver ce qu’ils reçoivent. La réponse peut citer le fichier et contenir des erreurs.
+
+La commande nécessite une lecture isolée et un modèle qui accepte une requête séparée. Elle ne modifie pas les aperçus de la recherche ordinaire.
+
 ## Continuité
 
 Avec `--serve`, les demandes de confirmation restent immédiates. Le texte de la réponse arrive après vérification. Si la réponse est vide ou si Golem ne peut pas vérifier le résultat annoncé, il explique le refus. Ton message reste dans le fil de la session avec cette explication. Le texte écarté ne fait pas partie du fil.

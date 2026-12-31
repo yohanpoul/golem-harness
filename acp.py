@@ -44,6 +44,7 @@ from itertools import count
 from pathlib import Path
 from typing import Callable, Optional
 
+import extraits
 from copie_exacte import Copie, commande_copie
 from noyau import StatutGolem
 
@@ -369,6 +370,17 @@ class ServeurACP:
         session = self.sessions.get(identifiant or "")
         if session is None:
             return {"stopReason": "end_turn", "error": f"session inconnue : {identifiant}"}
+        commande = extraits.commande_acp(parametres.get("prompt") or [])
+        if commande is not None:
+            signal = session.tour.annulation = annulation or session.annulation
+            session.verifier_annulation()
+            rapport = session.boucle.tourner(commande, demande_extraits=True, arret_extraits=signal)
+            session.verifier_annulation()
+            self.notifier(session.identifiant, {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": rapport.reponse if rapport.termine else rapport.avis},
+            })
+            return {"stopReason": "end_turn" if rapport.termine else "refusal", "tours": rapport.tours}
         texte = texte_du_prompt(parametres)
         if not texte:
             return {"stopReason": "end_turn"}
@@ -688,7 +700,8 @@ class ServeurACP:
                     if session and isinstance(params, dict):
                         try:
                             copie = session.recevoir_copie(params)
-                            texte = "" if copie else texte_du_prompt(params)
+                            isole = extraits.commande_acp(params.get("prompt") or []) is not None
+                            texte = "" if copie or isole else texte_du_prompt(params)
                         except (AttributeError, TypeError):
                             texte = ""  # Le traitement normal rendra l'erreur au client.
                         if texte:

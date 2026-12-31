@@ -322,4 +322,5 @@ def construire_vases(
     for nom, description, fonction in vases:
         if nom in retenus:
             outils.enregistrer(nom, description, fonction)
+    outils.lier_extraits(base)
     return outils

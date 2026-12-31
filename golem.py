@@ -40,6 +40,7 @@ import urllib.request
 from pathlib import Path
 
 import config as _config
+import extraits
 import providers
 import lexique
 from noyau import NOMBRE_ETINCELLES, HarnaisKabbalistique, Inscription
@@ -356,7 +357,7 @@ def _discuter(
                 os.execv(sys.executable, [sys.executable, *sys.argv])
             continue
         try:
-            rapport = boucle.tourner(texte)
+            rapport = boucle.tourner(texte, demande_extraits=extraits.commande(texte))
         except ModeleError as exc:
             print(f"[échec] le modèle n'a pas répondu : {exc}\n")
             continue
@@ -383,9 +384,8 @@ def _ouvrir_conversation(
     d'outils, barre d'état, thèmes. Sans Textual, le REPL sobre
     reprend la main : rien n'est perdu, personne n'est bloqué.
     """
-    try:
-        from ui import discuter_tui
-    except ImportError:
+    from ui import TEXTUAL, discuter_tui
+    if not TEXTUAL:
         return _discuter(boucle, harnais, chemin_etat, sur_update=sur_update)
     return discuter_tui(
         boucle,
@@ -850,7 +850,7 @@ def principal(argv: list[str] | None = None) -> int:
                 effort=args.effort,
                 base_url=args.base_url or "",
             )
-        rapport = boucle.tourner(args.tache)
+        rapport = boucle.tourner(args.tache, demande_extraits=extraits.commande(args.tache))
     except ModeleError as exc:
         print(f"[échec] le modèle n'a pas répondu : {exc}")
         return 1
